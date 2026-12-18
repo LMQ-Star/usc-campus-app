@@ -1,31 +1,61 @@
 import { Capacitor } from '@capacitor/core';
 import type {
   Course,
+  DeadlineTask,
   EmptyClassroom,
   EndpointConfig,
+  ExamItem,
   GradeItem,
   LaundryMachine,
   LibraryAreaSeat,
   Life798Device,
 } from '../types';
+import { parseDeadlineMs } from './pharmacy';
 
-const JWZX_COOKIE_KEY = 'usc_jwzx_session_v1';
-let jwzxProxyCookie = '';
+const COOKIE_JAR_KEYS = {
+  jwzx: 'usc_jwzx_session_v1',
+  chaoxing: 'usc_chaoxing_session_v1',
+} as const;
 
-function readSavedJwzxCookie(): string {
+type CookieScope = keyof typeof COOKIE_JAR_KEYS;
+
+const cookieJarCache: Record<CookieScope, string> = {
+  jwzx: '',
+  chaoxing: '',
+};
+
+function readCookieJar(scope: CookieScope): string {
+  if (cookieJarCache[scope]) return cookieJarCache[scope];
   try {
-    return localStorage.getItem(JWZX_COOKIE_KEY) ?? '';
+    const val = localStorage.getItem(COOKIE_JAR_KEYS[scope]) ?? '';
+    cookieJarCache[scope] = val;
+    return val;
   } catch {
     return '';
   }
 }
 
-function writeSavedJwzxCookie(cookie: string): void {
+function writeCookieJar(scope: CookieScope, cookie: string): void {
+  cookieJarCache[scope] = cookie;
   try {
-    localStorage.setItem(JWZX_COOKIE_KEY, cookie);
+    if (cookie) {
+      localStorage.setItem(COOKIE_JAR_KEYS[scope], cookie);
+    } else {
+      localStorage.removeItem(COOKIE_JAR_KEYS[scope]);
+    }
   } catch {
     // Ignore storage quota errors.
   }
+}
+
+/** Check whether a Chaoxing session cookie is cached locally. */
+export function hasSavedChaoxingSession(): boolean {
+  return Boolean(readCookieJar('chaoxing'));
+}
+
+/** Clear saved Chaoxing session cookies. */
+export function clearChaoxingSession(): void {
+  writeCookieJar('chaoxing', '');
 }
 
 /** Rewrite target URL through the configured Cloudflare Worker proxy on web builds. */
@@ -77,16 +107,18 @@ async function proxyFetch(
   init?: RequestInit,
   proxyUrl?: string,
   proxyKey?: string,
-  useJwzxCookie = false
+  cookieScope: boolean | CookieScope = false
 ): Promise<Response> {
   const cleanProxy = proxyUrl?.trim() ?? '';
   if (!cleanProxy || Capacitor.isNativePlatform()) {
     return fetch(targetUrl, init);
   }
+  const scope: CookieScope | null =
+    cookieScope === true ? 'jwzx' : cookieScope ? cookieScope : null;
   const headers = new Headers(init?.headers);
-  if (useJwzxCookie) {
-    if (!jwzxProxyCookie) jwzxProxyCookie = readSavedJwzxCookie();
-    if (jwzxProxyCookie) headers.set('X-Proxy-Cookie', jwzxProxyCookie);
+  if (scope) {
+    const existingCookie = readCookieJar(scope);
+    if (existingCookie) headers.set('X-Proxy-Cookie', existingCookie);
   }
   if (proxyKey?.trim()) {
     headers.set('X-Proxy-Key', proxyKey.trim());
@@ -96,11 +128,11 @@ async function proxyFetch(
     headers,
     credentials: 'omit',
   });
-  if (useJwzxCookie) {
+  if (scope) {
     const setCookie = res.headers.get('X-Proxy-Set-Cookie');
     if (setCookie) {
-      jwzxProxyCookie = mergeCookieHeader(jwzxProxyCookie, setCookie);
-      writeSavedJwzxCookie(jwzxProxyCookie);
+      const merged = mergeCookieHeader(readCookieJar(scope), setCookie);
+      writeCookieJar(scope, merged);
     }
   }
   return res;
@@ -303,8 +335,90 @@ export function parseQiangzhiGradesHtml(html: string): GradeItem[] {
   return grades;
 }
 
+/** Parse Qiangzhi `/jsxsd/xsks/xsksap_list` `#dataList` HTML into `ExamItem[]`. */
+export function parseQiangzhiExamsHtml(html: string): ExamItem[] {
+  const tableMatch = html.match(/<table[^>]*id=["']dataList["'][^>]*>([\s\S]*?)<\/table>/i);
+  const scope = tableMatch ? tableMatch[1] : html;
+  const rows = [...scope.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]);
+
+  let nameCol = -1;
+  let timeCol = -1;
+  let locCol = -1;
+  let seatCol = -1;
+
+  for (const rowHtml of rows) {
+    const ths = [...rowHtml.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)].map((m) =>
+      stripHtmlTags(m[1])
+    );
+    if (ths.length === 0) continue;
+    ths.forEach((h, idx) => {
+      if (h.includes('课程名称') || h === '课程名') nameCol = idx;
+      else if (h.includes('考试时间')) timeCol = idx;
+      else if (h === '考场' || h.includes('考试地点')) locCol = idx;
+      else if (h.includes('座位')) seatCol = idx;
+    });
+    break;
+  }
+
+  const exams: ExamItem[] = [];
+  let seq = 0;
+
+  for (const rowHtml of rows) {
+    const cols = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) =>
+      stripHtmlTags(m[1])
+    );
+    if (cols.length < 5) continue;
+
+    let detectedTimeIdx = timeCol >= 0 && timeCol < cols.length ? timeCol : -1;
+    let timeMatch: RegExpMatchArray | null =
+      detectedTimeIdx >= 0
+        ? cols[detectedTimeIdx].match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(\d{1,2}:\d{2})/)
+        : null;
+
+    if (!timeMatch) {
+      for (let i = 0; i < cols.length; i++) {
+        const m = cols[i].match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(\d{1,2}:\d{2})/);
+        if (m) {
+          detectedTimeIdx = i;
+          timeMatch = m;
+          break;
+        }
+      }
+    }
+    if (!timeMatch) continue;
+
+    const date = `${timeMatch[1]}-${timeMatch[2].padStart(2, '0')}-${timeMatch[3].padStart(2, '0')}`;
+    const [hh, mm] = timeMatch[4].split(':');
+    const time = `${hh.padStart(2, '0')}:${mm}`;
+
+    const courseName =
+      nameCol >= 0 && nameCol < cols.length
+        ? cols[nameCol]
+        : cols[detectedTimeIdx > 0 ? detectedTimeIdx - 1 : 4] || cols[3] || '';
+    if (!courseName) continue;
+
+    const location =
+      (locCol >= 0 && locCol < cols.length ? cols[locCol] : cols[detectedTimeIdx + 1]) ||
+      '红湘教学楼待定';
+    const seat =
+      (seatCol >= 0 && seatCol < cols.length ? cols[seatCol] : cols[detectedTimeIdx + 2]) ||
+      '待分配';
+
+    exams.push({
+      id: `jwe-${++seq}`,
+      courseName,
+      date,
+      time,
+      location,
+      seat,
+    });
+  }
+
+  return exams;
+}
+
 /**
- * Login to USC Qiangzhi academic system (`jwzx.usc.edu.cn:8924/jsxsd`) and sync courses + grades.
+ * Login to USC Qiangzhi academic system (`jwzx.usc.edu.cn:8924/jsxsd`) and sync courses + grades + exams.
  * In Capacitor Android/iOS, `fetch` routes through native CapacitorHttp to bypass CORS.
  */
 export async function syncJwzxSchedule(
@@ -312,7 +426,7 @@ export async function syncJwzxSchedule(
   username: string,
   password: string,
   captchaCode: string
-): Promise<ServiceResult<{ courses: Course[]; grades: GradeItem[] }>> {
+): Promise<ServiceResult<{ courses: Course[]; grades: GradeItem[]; exams: ExamItem[] }>> {
   const base = config.jwzxBaseUrl.trim().replace(/\/$/, '');
   if (!username.trim() || !password.trim() || !captchaCode.trim()) {
     return { ok: false, message: '请输入学号、密码和验证码' };
@@ -353,7 +467,7 @@ export async function syncJwzxSchedule(
       return { ok: false, message: errText || '教务登录失败，请检查账号密码或刷新验证码重试' };
     }
 
-    const [kbRes, cjRes] = await Promise.all([
+    const [kbRes, cjRes, ksRes] = await Promise.all([
       proxyFetch(
         `${base}/jsxsd/xskb/xskb_list.do`,
         { method: 'GET', credentials: 'include' },
@@ -373,19 +487,36 @@ export async function syncJwzxSchedule(
         config.proxyKey,
         true
       ),
+      proxyFetch(
+        `${base}/jsxsd/xsks/xsksap_list`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ xnxqid: '', xqlb: '' }).toString(),
+        },
+        config.proxyUrl,
+        config.proxyKey,
+        true
+      ).catch(() => null),
     ]);
 
-    const [kbHtml, cjHtml] = await Promise.all([kbRes.text(), cjRes.text()]);
+    const [kbHtml, cjHtml, ksHtml] = await Promise.all([
+      kbRes.text(),
+      cjRes.text(),
+      ksRes && ksRes.ok ? ksRes.text().catch(() => '') : Promise.resolve(''),
+    ]);
     const courses = parseQiangzhiScheduleHtml(kbHtml);
     const grades = parseQiangzhiGradesHtml(cjHtml);
+    const exams = ksHtml ? parseQiangzhiExamsHtml(ksHtml) : [];
 
-    if (courses.length === 0 && grades.length === 0) {
+    if (courses.length === 0 && grades.length === 0 && exams.length === 0) {
       return { ok: false, message: '已登录教务，但未解析到课表/成绩，请确认当前学期已排课' };
     }
     return {
       ok: true,
-      message: `同步成功：导入 ${courses.length} 门课程、${grades.length} 条成绩`,
-      data: { courses, grades },
+      message: `同步成功：导入 ${courses.length} 门课程、${grades.length} 条成绩、${exams.length} 场考试`,
+      data: { courses, grades, exams },
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -1096,6 +1227,448 @@ export async function loginCampusWifi(
     return {
       ok: false,
       message: `校园网认证失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+const CX_AES_KEY = 'u2oh6Vu^HWe4_AES';
+
+export interface ChaoxingCourseSummary {
+  courseId: string;
+  classId: string;
+  cpi: string;
+  name: string;
+}
+
+function stableSlugHash(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function formatDueMsText(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function extractChaoxingTimeSnippet(block: string, plain: string): string {
+  const timeBox = block.match(/<div[^>]*class=["'][^"']*time[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  const scope = timeBox ? stripHtmlTags(timeBox[1]) : plain;
+  const match = scope.match(
+    /(?:剩余\s*(?:\d+\s*天\s*)?(?:\d+\s*(?:小时|时)\s*)?(?:\d+\s*分(?:钟)?)?|(?:截止|结束)(?:时间)?\s*[:：]?\s*\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?:\s*[~-]\s*(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+)?\d{1,2}:\d{2})?)/
+  );
+  return match ? match[0].replace(/\s+/g, ' ').trim() : '';
+}
+
+function extractChaoxingItemTitle(block: string, plain: string): string {
+  const candidates = [
+    block.match(/class=["'][^"']*overHidden[^"']*["'][^>]*>([\s\S]*?)<\/(?:p|div|span|a)>/i)?.[1],
+    block.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i)?.[1],
+    block.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1],
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const text = stripHtmlTags(raw).replace(/\s+/g, ' ').trim();
+    if (text && !/^(未交|待做|未完成|已交|已完成|待批阅|剩余)/.test(text)) {
+      return text;
+    }
+  }
+  const lines = plain
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return (
+    lines.find(
+      (l) => !/^(未交|待做|未完成|待提交|已交|已完成|待批阅|剩余|还有|\d{4}[-/.])/.test(l)
+    ) ??
+    lines[0] ??
+    ''
+  );
+}
+
+/** Encrypt Chaoxing login fields using AES-128-CBC PKCS7 (`u2oh6Vu^HWe4_AES` -> Base64). */
+export async function encryptChaoxingField(plain: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const keyBytes = encoder.encode(CX_AES_KEY);
+  const dataBytes = encoder.encode(plain);
+  const rawBuf = keyBytes.slice().buffer as ArrayBuffer;
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    rawBuf,
+    { name: 'AES-CBC' },
+    false,
+    ['encrypt']
+  );
+  const cipher = await crypto.subtle.encrypt(
+    { name: 'AES-CBC', iv: rawBuf },
+    cryptoKey,
+    dataBytes.slice().buffer as ArrayBuffer
+  );
+  const out = new Uint8Array(cipher);
+  let bin = '';
+  for (let i = 0; i < out.length; i++) {
+    bin += String.fromCharCode(out[i]);
+  }
+  return btoa(bin);
+}
+
+/** Parse Chaoxing `/mycourse/backclazzdata?view=json` course list JSON. */
+export function parseChaoxingCoursesJson(payload: unknown): ChaoxingCourseSummary[] {
+  let rawList: unknown[] = [];
+  if (Array.isArray(payload)) {
+    rawList = payload;
+  } else if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.channelList)) rawList = obj.channelList;
+    else if (Array.isArray(obj.data)) rawList = obj.data;
+    else if (Array.isArray(obj.list)) rawList = obj.list;
+  }
+
+  const seen = new Set<string>();
+  const courses: ChaoxingCourseSummary[] = [];
+
+  for (const rawItem of rawList) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const item = rawItem as Record<string, unknown>;
+    const content =
+      item.content && typeof item.content === 'object'
+        ? (item.content as Record<string, unknown>)
+        : item;
+    if (Number(content.state) === 1) continue;
+
+    const courseWrap = content.course as Record<string, unknown> | undefined;
+    const courseData = Array.isArray(courseWrap?.data)
+      ? ((courseWrap!.data[0] ?? {}) as Record<string, unknown>)
+      : ((courseWrap ?? {}) as Record<string, unknown>);
+
+    const courseId = String(courseData.id ?? content.courseId ?? item.courseId ?? '').trim();
+    const classId = String(
+      content.id ?? content.clazzId ?? content.classId ?? item.clazzId ?? item.classId ?? ''
+    ).trim();
+    const cpi = String(content.cpi ?? item.cpi ?? item.key ?? '').trim();
+    const name = String(courseData.name ?? content.name ?? item.name ?? '').trim();
+
+    if (!courseId || !classId || !name) continue;
+    const uniqKey = `${courseId}-${classId}`;
+    if (seen.has(uniqKey)) continue;
+    seen.add(uniqKey);
+    courses.push({ courseId, classId, cpi, name });
+  }
+
+  return courses;
+}
+
+function extractChaoxingCoursesFromHtml(html: string): ChaoxingCourseSummary[] {
+  const courses: ChaoxingCourseSummary[] = [];
+  const seen = new Set<string>();
+  const linkRegex =
+    /<a\b[^>]*href=["'][^"']*courseid=(\d+)[^"']*clazzid=(\d+)[^"']*(?:cpi=(\d+))?[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = linkRegex.exec(html)) !== null) {
+    const courseId = match[1];
+    const classId = match[2];
+    const cpi = match[3] ?? '';
+    const name = stripHtmlTags(match[4]).replace(/\s+/g, ' ').trim();
+    const key = `${courseId}-${classId}`;
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    courses.push({ courseId, classId, cpi, name });
+  }
+  return courses;
+}
+
+function isUnsubmittedChaoxingItem(block: string, plain: string): boolean {
+  const statusMatch = block.match(
+    /class=["'][^"']*status[^"']*["'][^>]*>([\s\S]*?)<\/(?:p|span|div)>/i
+  );
+  const statusText = statusMatch ? stripHtmlTags(statusMatch[1]) : plain;
+  const pending = /(未交|待做|未完成|待提交|待重做|进行中|待考试)/.test(statusText);
+  const finished = /(已交|已完成|待批阅|已批阅|已过期|已结束)/.test(statusText);
+  return pending && !finished;
+}
+
+/** Parse Chaoxing `mooc2-ans/work/stu-work` HTML for pending assignments. */
+export function parseChaoxingWorksHtml(
+  html: string,
+  courseName: string,
+  nowMs: number = Date.now()
+): DeadlineTask[] {
+  const liBlocks = [...html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => m[1]);
+  const blocks =
+    liBlocks.length > 0
+      ? liBlocks
+      : [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]);
+
+  const tasks: DeadlineTask[] = [];
+  for (const block of blocks) {
+    const plain = stripHtmlTags(block);
+    if (!isUnsubmittedChaoxingItem(block, plain)) continue;
+    const rawTitle = extractChaoxingItemTitle(block, plain);
+    if (!rawTitle) continue;
+    const title = courseName && !rawTitle.includes(courseName) ? `${courseName} · ${rawTitle}` : rawTitle;
+    const timeSnippet = extractChaoxingTimeSnippet(block, plain);
+    const dueAtMs = timeSnippet ? parseDeadlineMs(timeSnippet, nowMs) : undefined;
+    const dueAt = dueAtMs ? formatDueMsText(dueAtMs) : timeSnippet || '待确认';
+
+    tasks.push({
+      id: `cxw-${stableSlugHash(`${title}|${dueAt}`)}`,
+      title,
+      source: '学习通',
+      dueAt,
+      dueAtMs,
+      kind: 'homework',
+      done: false,
+    });
+  }
+  return tasks;
+}
+
+/** Parse Chaoxing `mooc2-ans/exam/test` HTML for pending online exams/quizzes. */
+export function parseChaoxingExamsHtml(
+  html: string,
+  courseName: string,
+  nowMs: number = Date.now()
+): { deadlines: DeadlineTask[]; exams: ExamItem[] } {
+  const liBlocks = [...html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => m[1]);
+  const blocks =
+    liBlocks.length > 0
+      ? liBlocks
+      : [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]);
+
+  const deadlines: DeadlineTask[] = [];
+  const exams: ExamItem[] = [];
+
+  for (const block of blocks) {
+    const plain = stripHtmlTags(block);
+    if (!isUnsubmittedChaoxingItem(block, plain)) continue;
+    const rawTitle = extractChaoxingItemTitle(block, plain);
+    if (!rawTitle) continue;
+    const title = courseName && !rawTitle.includes(courseName) ? `${courseName} · ${rawTitle}` : rawTitle;
+    const timeSnippet = extractChaoxingTimeSnippet(block, plain);
+    const dueAtMs = timeSnippet ? parseDeadlineMs(timeSnippet, nowMs) : undefined;
+    const dueAt = dueAtMs ? formatDueMsText(dueAtMs) : timeSnippet || '待确认';
+    const slug = stableSlugHash(`${title}|${dueAt}`);
+
+    deadlines.push({
+      id: `cxe-${slug}`,
+      title,
+      source: '学习通',
+      dueAt,
+      dueAtMs,
+      kind: 'exam',
+      done: false,
+    });
+
+    if (dueAtMs) {
+      const dt = new Date(dueAtMs);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      exams.push({
+        id: `cxex-${slug}`,
+        courseName: title,
+        date: `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`,
+        time: `${pad(dt.getHours())}:${pad(dt.getMinutes())}`,
+        location: '学习通线上考试',
+        seat: '线上',
+      });
+    }
+  }
+
+  return { deadlines, exams };
+}
+
+/**
+ * Login to Chaoxing (学习通) or reuse cached session, and sync all pending assignments & exams.
+ */
+export async function syncChaoxingTasks(
+  config: EndpointConfig,
+  phone?: string,
+  password?: string
+): Promise<ServiceResult<{ deadlines: DeadlineTask[]; exams: ExamItem[]; courseCount: number }>> {
+  const cleanPhone = phone?.trim() ?? '';
+  const cleanPass = password ?? '';
+
+  try {
+    if (cleanPhone && cleanPass) {
+      clearChaoxingSession();
+      const [encUname, encPass] = await Promise.all([
+        encryptChaoxingField(cleanPhone),
+        encryptChaoxingField(cleanPass),
+      ]);
+      const loginRes = await proxyFetch(
+        'https://passport2.chaoxing.com/fanyalogin',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: new URLSearchParams({
+            fid: '-1',
+            uname: encUname,
+            password: encPass,
+            refer: 'https://i.chaoxing.com',
+            t: 'true',
+            forbidotherlogin: '0',
+            validate: '',
+            doubleFactorLogin: '0',
+            independentId: '0',
+          }).toString(),
+        },
+        config.proxyUrl,
+        config.proxyKey,
+        'chaoxing'
+      );
+
+      const loginJson = (await loginRes.json().catch(() => null)) as {
+        status?: boolean;
+        msg?: string;
+        msg2?: string;
+      } | null;
+
+      if (!loginRes.ok || !loginJson?.status) {
+        return {
+          ok: false,
+          message:
+            loginJson?.msg2 ||
+            loginJson?.msg ||
+            `学习通登录失败（HTTP ${loginRes.status}），请核对手机号或密码`,
+        };
+      }
+    } else if (!hasSavedChaoxingSession()) {
+      return { ok: false, needsConfig: true, message: '请先输入学习通手机号与密码登录' };
+    }
+
+    const listRes = await proxyFetch(
+      'https://mooc1-api.chaoxing.com/mycourse/backclazzdata?view=json&mcode=',
+      { method: 'GET' },
+      config.proxyUrl,
+      config.proxyKey,
+      'chaoxing'
+    );
+    const listText = await listRes.text();
+    if (
+      listRes.status === 401 ||
+      listText.includes('passport2.chaoxing.com/login') ||
+      listText.includes('fanyalogin')
+    ) {
+      clearChaoxingSession();
+      return { ok: false, needsConfig: true, message: '学习通登录态已过期，请重新登录' };
+    }
+
+    let courses: ChaoxingCourseSummary[] = [];
+    try {
+      const json = JSON.parse(listText) as unknown;
+      courses = parseChaoxingCoursesJson(json);
+    } catch {
+      courses = extractChaoxingCoursesFromHtml(listText);
+    }
+
+    if (courses.length === 0) {
+      const htmlRes = await proxyFetch(
+        'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courses/list',
+        { method: 'GET' },
+        config.proxyUrl,
+        config.proxyKey,
+        'chaoxing'
+      );
+      const html = await htmlRes.text();
+      if (html.includes('passport2.chaoxing.com/login') || html.includes('fanyalogin')) {
+        clearChaoxingSession();
+        return { ok: false, needsConfig: true, message: '学习通登录态已过期，请重新登录' };
+      }
+      courses = extractChaoxingCoursesFromHtml(html);
+    }
+
+    if (courses.length === 0) {
+      return { ok: true, message: '已登录学习通，暂未发现进行中的课程', data: { deadlines: [], exams: [], courseCount: 0 } };
+    }
+
+    const targetCourses = courses.slice(0, 18);
+    const allDeadlines: DeadlineTask[] = [];
+    const allExams: ExamItem[] = [];
+    const nowMs = Date.now();
+
+    for (let i = 0; i < targetCourses.length; i += 4) {
+      const batch = targetCourses.slice(i, i + 4);
+      const batchResults = await Promise.all(
+        batch.map(async (course) => {
+          const qs = new URLSearchParams({
+            courseId: course.courseId,
+            classId: course.classId,
+            cpi: course.cpi,
+            ut: 's',
+          }).toString();
+          const [workHtml, examHtml] = await Promise.all([
+            proxyFetch(
+              `https://mooc2-ans.chaoxing.com/mooc2-ans/work/stu-work?${qs}`,
+              { method: 'GET' },
+              config.proxyUrl,
+              config.proxyKey,
+              'chaoxing'
+            )
+              .then((r) => (r.ok ? r.text() : ''))
+              .catch(() => ''),
+            proxyFetch(
+              `https://mooc2-ans.chaoxing.com/mooc2-ans/exam/test?${qs}`,
+              { method: 'GET' },
+              config.proxyUrl,
+              config.proxyKey,
+              'chaoxing'
+            )
+              .then((r) => (r.ok ? r.text() : ''))
+              .catch(() => ''),
+          ]);
+          const works = workHtml ? parseChaoxingWorksHtml(workHtml, course.name, nowMs) : [];
+          const ex = examHtml
+            ? parseChaoxingExamsHtml(examHtml, course.name, nowMs)
+            : { deadlines: [], exams: [] };
+          return { works, ex };
+        })
+      );
+
+      for (const item of batchResults) {
+        allDeadlines.push(...item.works, ...item.ex.deadlines);
+        allExams.push(...item.ex.exams);
+      }
+    }
+
+    const ddlSeen = new Set<string>();
+    const dedupDeadlines = allDeadlines
+      .filter((d) => {
+        const key = `${d.title}|${d.dueAt}`;
+        if (ddlSeen.has(key)) return false;
+        ddlSeen.add(key);
+        return true;
+      })
+      .sort((a, b) => (a.dueAtMs ?? Infinity) - (b.dueAtMs ?? Infinity));
+
+    const examSeen = new Set<string>();
+    const dedupExams = allExams
+      .filter((ex) => {
+        const key = `${ex.courseName}|${ex.date}|${ex.time}`;
+        if (examSeen.has(key)) return false;
+        examSeen.add(key);
+        return true;
+      })
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    return {
+      ok: true,
+      message: `学习通同步完成：扫描 ${targetCourses.length} 门课，找到 ${dedupDeadlines.length} 项待办作业/测验`,
+      data: {
+        deadlines: dedupDeadlines,
+        exams: dedupExams,
+        courseCount: targetCourses.length,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `学习通同步失败：${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }

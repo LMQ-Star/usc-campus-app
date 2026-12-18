@@ -1,4 +1,4 @@
-import type { Course } from '../types';
+import type { Course, DeadlineTask, ExamItem } from '../types';
 
 export const SECTION_TIMES: Record<number, { start: string; end: string }> = {
   1: { start: '08:00', end: '08:45' },
@@ -185,6 +185,227 @@ function formatIcsDate(date: Date, hhmm: string): string {
 
 function escapeIcsText(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatIcsDateTime(date: Date): string {
+  return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}T${pad2(date.getHours())}${pad2(date.getMinutes())}00`;
+}
+
+/** Parse relative ("剩余 1天2小时") or absolute date text into local epoch ms. */
+export function parseDeadlineMs(text: string, nowMs: number = Date.now()): number | undefined {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return undefined;
+
+  const rel = clean.match(
+    /(?:剩余|还有)\s*(?:(\d+)\s*天)?\s*(?:(\d+)\s*(?:小时|时))?\s*(?:(\d+)\s*分(?:钟)?)?/
+  );
+  if (rel && (rel[1] || rel[2] || rel[3])) {
+    const days = Number(rel[1] ?? 0);
+    const hours = Number(rel[2] ?? 0);
+    const mins = Number(rel[3] ?? 0);
+    return nowMs + ((days * 24 + hours) * 60 + mins) * 60_000;
+  }
+
+  const fullDt = clean.match(
+    /(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2}))?/
+  );
+  if (fullDt) {
+    const y = Number(fullDt[1]);
+    const m = Number(fullDt[2]);
+    const d = Number(fullDt[3]);
+    const hh = fullDt[4] ? Number(fullDt[4]) : 23;
+    const mm = fullDt[5] ? Number(fullDt[5]) : 59;
+    const ts = new Date(y, m - 1, d, hh, mm, 0).getTime();
+    return Number.isFinite(ts) ? ts : undefined;
+  }
+
+  const md = clean.match(
+    /(?:^|[^\d])(\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2}))?/
+  );
+  if (md) {
+    const now = new Date(nowMs);
+    const m = Number(md[1]);
+    const d = Number(md[2]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const hh = md[3] ? Number(md[3]) : 23;
+      const mm = md[4] ? Number(md[4]) : 59;
+      let candidate = new Date(now.getFullYear(), m - 1, d, hh, mm, 0).getTime();
+      if (nowMs - candidate > 180 * 86_400_000) {
+        candidate = new Date(now.getFullYear() + 1, m - 1, d, hh, mm, 0).getTime();
+      }
+      return Number.isFinite(candidate) ? candidate : undefined;
+    }
+  }
+
+  return undefined;
+}
+
+/** Format countdown badge label and 24-hour urgency status from a deadline timestamp. */
+export function formatCountdown(
+  dueAtMs: number,
+  nowMs: number = Date.now()
+): { label: string; urgent: boolean; expired: boolean } {
+  const diff = dueAtMs - nowMs;
+  if (diff <= 0) {
+    return { label: '已截止', urgent: false, expired: true };
+  }
+  const urgent = diff <= 24 * 3_600_000;
+  const totalMins = Math.max(1, Math.ceil(diff / 60_000));
+  if (totalMins < 60) {
+    return { label: `剩 ${totalMins} 分钟`, urgent: true, expired: false };
+  }
+  const totalHours = Math.floor(totalMins / 60);
+  const remMins = totalMins % 60;
+  if (totalHours < 24) {
+    return {
+      label: `剩 ${totalHours}小时${remMins > 0 ? `${remMins}分` : ''}`,
+      urgent: true,
+      expired: false,
+    };
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return {
+    label: `剩 ${days}天${remHours > 0 ? `${remHours}小时` : ''}`,
+    urgent,
+    expired: false,
+  };
+}
+
+/** Find today's next upcoming class relative to the current clock. */
+export function getNextUpcomingClass(
+  courses: Course[],
+  currentWeek: number,
+  now: Date = new Date()
+): { course: Course; minutesUntil: number; startClock: string; endClock: string } | null {
+  const jsDay = now.getDay();
+  const todayWeekday = jsDay === 0 ? 7 : jsDay;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const upcoming = courses
+    .filter((c) => isCourseInWeek(c, currentWeek) && c.weekday === todayWeekday)
+    .sort((a, b) => a.startSection - b.startSection);
+
+  for (const course of upcoming) {
+    const startClock = SECTION_TIMES[course.startSection]?.start ?? '08:00';
+    const startMin = parseHHMMToMinutes(startClock);
+    if (startMin > nowMinutes) {
+      const endSection = Math.min(10, course.startSection + Math.max(1, course.span) - 1);
+      const endClock = SECTION_TIMES[endSection]?.end ?? '09:40';
+      return {
+        course,
+        minutesUntil: startMin - nowMinutes,
+        startClock,
+        endClock,
+      };
+    }
+  }
+  return null;
+}
+
+/** Generate RFC 5545 .ics calendar reminders for pending deadlines and exams (with 24h + 2h alarms). */
+export function exportRemindersToICS(deadlines: DeadlineTask[], exams: ExamItem[]): string {
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//USC Campus Companion//Qiushi6 Reminders//ZH',
+    'CALSCALE:GREGORIAN',
+    'X-WR-CALNAME:南华作业与考试提醒',
+    'X-WR-TIMEZONE:Asia/Shanghai',
+  ];
+
+  const appendAlarm = (prefix: string, trigger: string, text: string) => {
+    lines.push(
+      'BEGIN:VALARM',
+      `TRIGGER:${trigger}`,
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText(`${prefix}${text}`)}`,
+      'END:VALARM'
+    );
+  };
+
+  for (const task of deadlines) {
+    if (task.done || !task.dueAtMs || !Number.isFinite(task.dueAtMs)) continue;
+    const dueDate = new Date(task.dueAtMs);
+    const endDate = new Date(task.dueAtMs + 30 * 60_000);
+    const label = task.kind === 'exam' ? `考试 · ${task.title}` : `作业DDL · ${task.title}`;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:usc-ddl-${task.id}@qiushi6.cn`,
+      `SUMMARY:${escapeIcsText(label)}`,
+      `DESCRIPTION:${escapeIcsText(`来源: ${task.source} | 截止: ${task.dueAt}`)}`,
+      `DTSTART;TZID=Asia/Shanghai:${formatIcsDateTime(dueDate)}`,
+      `DTEND;TZID=Asia/Shanghai:${formatIcsDateTime(endDate)}`
+    );
+    appendAlarm('还有24小时截止: ', '-PT24H', task.title);
+    appendAlarm('还有2小时截止: ', '-PT2H', task.title);
+    lines.push('END:VEVENT');
+  }
+
+  for (const exam of exams) {
+    const baseDate = parseYmdLocal(exam.date);
+    if (!baseDate) continue;
+    const hm = exam.time.match(/(\d{1,2}):(\d{2})/);
+    const hh = hm ? Number(hm[1]) : 9;
+    const mm = hm ? Number(hm[2]) : 0;
+    const startDt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), hh, mm, 0);
+    const endDt = new Date(startDt.getTime() + 120 * 60_000);
+    const loc = `${exam.location || '红湘教学楼'}${exam.seat ? ` · 座号 ${exam.seat}` : ''}`;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:usc-exam-${exam.id}@qiushi6.cn`,
+      `SUMMARY:${escapeIcsText(`考试 · ${exam.courseName}`)}`,
+      `LOCATION:${escapeIcsText(loc)}`,
+      `DESCRIPTION:${escapeIcsText(`${exam.date} ${exam.time} | ${loc}`)}`,
+      `DTSTART;TZID=Asia/Shanghai:${formatIcsDateTime(startDt)}`,
+      `DTEND;TZID=Asia/Shanghai:${formatIcsDateTime(endDt)}`
+    );
+    appendAlarm('明日考试提醒: ', '-PT24H', `${exam.courseName} @ ${loc}`);
+    appendAlarm('2小时后开考: ', '-PT2H', `${exam.courseName} @ ${loc}`);
+    lines.push('END:VEVENT');
+  }
+
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+/** Share or download an .ics file on iOS/Android/Desktop browsers cleanly. */
+export async function shareOrDownloadICS(
+  ics: string,
+  filename: string,
+  title: string
+): Promise<string> {
+  if (typeof File !== 'undefined' && typeof navigator !== 'undefined' && navigator.share) {
+    const file = new File([ics], filename, { type: 'text/calendar;charset=utf-8' });
+    if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title });
+        return '已调起系统分享，轻点「添加到日历」即可开启提前24h+2h提醒';
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return '';
+      }
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+  if (typeof navigator !== 'undefined') {
+    navigator.clipboard?.writeText(ics).catch(() => {});
+  }
+  return `已生成 ${filename}，轻点打开即可导入日历（含24h+2h提醒）`;
 }
 
 /** Generate an RFC 5545 .ics calendar string for 1-tap import into Apple/Android Calendar. */

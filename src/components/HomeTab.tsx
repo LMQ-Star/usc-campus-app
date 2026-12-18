@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
+  CalendarClock,
   Droplets,
   FlaskConical,
   Package,
@@ -15,7 +16,9 @@ import {
   calculateCurrentWeek,
   daysUntilExam,
   extractPickupCodes,
+  formatCountdown,
   getLabChecklist,
+  getNextUpcomingClass,
   getSmartHomeSchedule,
   isLabCourse,
 } from '../lib/pharmacy';
@@ -86,13 +89,17 @@ export function HomeTab({
     : 0;
 
   useEffect(() => {
-    if (!state.activeWater && !state.activeLaundry) return;
+    const fastTick = Boolean(state.activeWater || state.activeLaundry);
+    const minuteTick =
+      !fastTick &&
+      (state.courses.length > 0 || state.deadlines.some((d) => !d.done && Boolean(d.dueAtMs)));
+    if (!fastTick && !minuteTick) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 1000);
+    }, fastTick ? 1000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [state.activeWater, state.activeLaundry]);
+  }, [state.activeWater, state.activeLaundry, state.courses.length, state.deadlines]);
 
   const hasAutoRefreshedRef = useRef(false);
   useEffect(() => {
@@ -140,9 +147,19 @@ export function HomeTab({
   const hasElecData = state.electricityKwh > 0 || state.electricityBalance > 0;
   const lowPower = hasElecData && state.electricityKwh < 15;
   const nextExam = state.exams
-    .map((exam) => ({ exam, days: daysUntilExam(exam.date) }))
+    .map((exam) => ({ exam, days: daysUntilExam(exam.date, new Date(nowMs)) }))
     .filter((item) => item.days >= 0 && item.days <= 30)
     .sort((a, b) => a.days - b.days)[0];
+  const nextClass = getNextUpcomingClass(state.courses, state.currentWeek, new Date(nowMs));
+  const urgentDeadlines = state.deadlines
+    .filter((d) => !d.done && d.dueAtMs && formatCountdown(d.dueAtMs, nowMs).urgent)
+    .sort((a, b) => (a.dueAtMs ?? Infinity) - (b.dueAtMs ?? Infinity))
+    .slice(0, 3);
+  const urgentExams = state.exams
+    .map((exam) => ({ exam, days: daysUntilExam(exam.date, new Date(nowMs)) }))
+    .filter((item) => item.days >= 0 && item.days <= 7)
+    .sort((a, b) => a.days - b.days)
+    .slice(0, 2);
 
   function openWeChatMiniProgram(name: string) {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -445,6 +462,76 @@ export function HomeTab({
           </div>
         </div>
       </div>
+
+      {nextClass && (
+        <div
+          className="metric-box row-between"
+          style={{
+            padding: '10px 14px',
+            background: 'rgba(0, 122, 255, 0.08)',
+            border: '0.5px solid rgba(0, 122, 255, 0.18)',
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>
+              下一节 · {nextClass.course.name}
+            </div>
+            <div className="muted" style={{ marginTop: 2 }}>
+              {nextClass.startClock}-{nextClass.endClock} · {nextClass.course.location}
+            </div>
+          </div>
+          <span className="badge">
+            {nextClass.minutesUntil < 60
+              ? `${nextClass.minutesUntil}分钟后`
+              : `${Math.floor(nextClass.minutesUntil / 60)}小时${nextClass.minutesUntil % 60}分`}
+          </span>
+        </div>
+      )}
+
+      {(urgentDeadlines.length > 0 || urgentExams.length > 0) && (
+        <div
+          className="card"
+          style={{
+            padding: '13px 15px',
+            background: 'rgba(255, 59, 48, 0.06)',
+            border: '0.5px solid rgba(255, 59, 48, 0.22)',
+          }}
+        >
+          <div className="card-header" style={{ marginBottom: 8 }}>
+            <h2 className="card-title" style={{ fontSize: 15, color: '#d70015' }}>
+              <CalendarClock size={16} color="#ff3b30" />
+              24h 紧迫与近期考试
+            </h2>
+            <span className="badge badge-danger">
+              {urgentDeadlines.length + urgentExams.length} 项提醒
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {urgentDeadlines.map((d) => {
+              const cd = formatCountdown(d.dueAtMs!, nowMs);
+              return (
+                <div key={d.id} className="row-between" style={{ fontSize: 13 }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {d.kind === 'exam' ? '考试 · ' : ''}
+                    {d.title}
+                  </span>
+                  <span className="badge badge-danger">{cd.label}</span>
+                </div>
+              );
+            })}
+            {urgentExams.map(({ exam, days }) => (
+              <div key={exam.id} className="row-between" style={{ fontSize: 13 }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  考试 · {exam.courseName} ({exam.date} {exam.time})
+                </span>
+                <span className="badge badge-danger">
+                  {days === 0 ? '今天开考' : `剩 ${days} 天`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-header">
@@ -873,28 +960,38 @@ export function HomeTab({
         {pendingDeadlines.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>暂无待办</p>
         ) : (
-          pendingDeadlines.map((d) => (
-            <div key={d.id} className="row-between" style={{ padding: '4px 0' }}>
-              <span style={{ fontSize: 13 }}>
-                <span className="badge" style={{ marginRight: 6 }}>{d.source}</span>
-                {d.title}
-              </span>
-              <button
-                type="button"
-                className="btn btn-soft btn-sm"
-                onClick={() =>
-                  onUpdateState((prev) => ({
-                    ...prev,
-                    deadlines: prev.deadlines.map((item) =>
-                      item.id === d.id ? { ...item, done: true } : item
-                    ),
-                  }))
-                }
-              >
-                完成
-              </button>
-            </div>
-          ))
+          pendingDeadlines.map((d) => {
+            const cd = d.dueAtMs ? formatCountdown(d.dueAtMs, nowMs) : null;
+            return (
+              <div key={d.id} className="row-between" style={{ padding: '4px 0' }}>
+                <span style={{ fontSize: 13, minWidth: 0, flex: 1 }}>
+                  <span className="badge" style={{ marginRight: 6 }}>{d.source}</span>
+                  {d.title}
+                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  {cd && (
+                    <span className={`badge ${cd.urgent ? 'badge-danger' : ''}`}>
+                      {cd.label}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        deadlines: prev.deadlines.map((item) =>
+                          item.id === d.id ? { ...item, done: true } : item
+                        ),
+                      }))
+                    }
+                  >
+                    完成
+                  </button>
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
 

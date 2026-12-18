@@ -4,6 +4,7 @@ const ALLOWED_EXACT_HOSTS = new Set([
   'jwzx.usc.edu.cn',
   'cas.usc.edu.cn',
   'usc.edu.cn',
+  'chaoxing.com',
 ]);
 
 const FORWARDED_REQ_HEADERS = [
@@ -13,11 +14,16 @@ const FORWARDED_REQ_HEADERS = [
   'versioncode',
   'accept-language',
   'x2-accesstoken',
+  'x-requested-with',
 ];
 
 function isAllowedHost(hostname) {
   const host = String(hostname || '').toLowerCase();
-  return ALLOWED_EXACT_HOSTS.has(host) || host.endsWith('.usc.edu.cn');
+  return (
+    ALLOWED_EXACT_HOSTS.has(host) ||
+    host.endsWith('.usc.edu.cn') ||
+    host.endsWith('.chaoxing.com')
+  );
 }
 
 function buildCorsHeaders(request, customAllowed = '') {
@@ -39,7 +45,7 @@ function buildCorsHeaders(request, customAllowed = '') {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, ApplicationType, VersionCode, Accept-Language, X2-AccessToken, X-Proxy-Cookie, X-Proxy-Key',
+      'Content-Type, Authorization, ApplicationType, VersionCode, Accept-Language, X2-AccessToken, X-Requested-With, X-Proxy-Cookie, X-Proxy-Key',
     'Access-Control-Expose-Headers': 'X-Proxy-Set-Cookie, Content-Type',
     Vary: 'Origin',
   };

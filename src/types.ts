@@ -38,6 +38,8 @@ export interface DeadlineTask {
   title: string;
   source: DeadlineSource;
   dueAt: string;
+  dueAtMs?: number;
+  kind?: 'homework' | 'exam';
   done: boolean;
 }
 

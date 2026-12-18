@@ -1,17 +1,30 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   ClipboardList,
   Footprints,
   GraduationCap,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import type { AppState, DeadlineSource } from '../types';
 import { calculateGPA, scoreToGradePoint } from '../lib/gpa';
-import { daysUntilExam } from '../lib/pharmacy';
+import {
+  daysUntilExam,
+  exportRemindersToICS,
+  formatCountdown,
+  parseDeadlineMs,
+  shareOrDownloadICS,
+} from '../lib/pharmacy';
+import {
+  clearChaoxingSession,
+  hasSavedChaoxingSession,
+  syncChaoxingTasks,
+} from '../lib/services';
 
 interface StudyTabProps {
   state: AppState;
@@ -37,6 +50,20 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
   const [examTime, setExamTime] = useState('09:00');
   const [examLoc, setExamLoc] = useState('');
   const [examSeat, setExamSeat] = useState('');
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showCxModal, setShowCxModal] = useState(false);
+  const [cxPhone, setCxPhone] = useState('');
+  const [cxPass, setCxPass] = useState('');
+  const [cxBusy, setCxBusy] = useState(false);
+  const [cxLoggedIn, setCxLoggedIn] = useState(() => hasSavedChaoxingSession());
+
+  useEffect(() => {
+    if (!state.deadlines.some((d) => !d.done && Boolean(d.dueAtMs))) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [state.deadlines]);
 
   const gpaStats = calculateGPA(state.grades);
   const scCurrent = state.secondClass.reduce((acc, s) => acc + s.current, 0);
@@ -81,6 +108,8 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
       onToast('请输入作业或实验报告名称');
       return;
     }
+    const dueLabel = ddlDue.trim() || '待定';
+    const dueAtMs = parseDeadlineMs(dueLabel);
     onUpdateState((prev) => ({
       ...prev,
       deadlines: [
@@ -88,7 +117,9 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
           id: `d-${Date.now()}`,
           title: ddlTitle.trim(),
           source: ddlSource,
-          dueAt: ddlDue.trim() || '待定',
+          dueAt: dueLabel,
+          dueAtMs,
+          kind: 'homework',
           done: false,
         },
         ...prev.deadlines,
@@ -96,6 +127,57 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
     }));
     setDdlTitle('');
     onToast('已添加 DDL');
+  }
+
+  async function handleExportRemindersICS() {
+    const hasPendingDated = state.deadlines.some(
+      (d) => !d.done && d.dueAtMs && Number.isFinite(d.dueAtMs)
+    );
+    if (!hasPendingDated && state.exams.length === 0) {
+      onToast('请先同步学习通/教务，或添加带具体日期的作业与考试');
+      return;
+    }
+    const ics = exportRemindersToICS(state.deadlines, state.exams);
+    const msg = await shareOrDownloadICS(
+      ics,
+      '南华作业与考试提醒.ics',
+      '南华作业与考试 24h+2h 提醒'
+    );
+    if (msg) onToast(msg);
+  }
+
+  async function handleSyncChaoxing(useSavedSession: boolean) {
+    setCxBusy(true);
+    const res = await syncChaoxingTasks(
+      state.endpoints,
+      useSavedSession ? undefined : cxPhone,
+      useSavedSession ? undefined : cxPass
+    );
+    setCxBusy(false);
+    setCxLoggedIn(hasSavedChaoxingSession());
+    if (res.ok && res.data) {
+      const { deadlines: syncedTasks, exams: syncedExams } = res.data;
+      onUpdateState((prev) => {
+        const doneKeys = new Set(
+          prev.deadlines.filter((d) => d.done).map((d) => `${d.title}|${d.dueAt}`)
+        );
+        const keptManual = prev.deadlines.filter(
+          (d) => d.source !== '学习通' || (!d.id.startsWith('cxw-') && !d.id.startsWith('cxe-'))
+        );
+        const nextChaoxing = syncedTasks.map((t) =>
+          doneKeys.has(`${t.title}|${t.dueAt}`) ? { ...t, done: true } : t
+        );
+        const keptExams = prev.exams.filter((ex) => !ex.id.startsWith('cxex-'));
+        return {
+          ...prev,
+          deadlines: [...nextChaoxing, ...keptManual],
+          exams: [...keptExams, ...syncedExams],
+        };
+      });
+      setCxPass('');
+      setShowCxModal(false);
+    }
+    onToast(res.message);
   }
 
   function handleAddExam() {
@@ -355,15 +437,23 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
             <ClipboardList size={18} color="#007aff" />
             作业与 DDL
           </h2>
-          <a
-            href="https://i.chaoxing.com/"
-            target="_blank"
-            rel="noreferrer"
-            className="btn btn-soft btn-sm"
-            style={{ textDecoration: 'none' }}
-          >
-            学习通
-          </a>
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowCxModal(true)}
+            >
+              <RefreshCw size={12} /> {cxLoggedIn ? '刷新学习通' : '同步学习通'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={() => void handleExportRemindersICS()}
+              title="导出提前24h+2h日历提醒"
+            >
+              <CalendarPlus size={12} /> 24h提醒
+            </button>
+          </div>
         </div>
 
         <div className="chip-row" style={{ marginBottom: 10 }}>
@@ -399,7 +489,7 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
             </select>
             <input
               className="input"
-              placeholder="截止时间"
+              placeholder="如 12-20 23:59 或 剩2天"
               value={ddlDue}
               onChange={(e) => setDdlDue(e.target.value)}
             />
@@ -414,64 +504,94 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
           </div>
         </div>
 
-        {visibleDeadlines.map((d) => (
-          <div
-            key={d.id}
-            className="row-between"
-            style={{
-              padding: '8px 10px',
-              background: d.done ? '#f1f5f9' : '#f8fafc',
-              borderRadius: 10,
-              marginBottom: 6,
-              opacity: d.done ? 0.65 : 1,
-            }}
-          >
+        {visibleDeadlines.map((d) => {
+          const cd = !d.done && d.dueAtMs ? formatCountdown(d.dueAtMs, nowMs) : null;
+          return (
             <div
-              style={{ flex: 1, cursor: 'pointer' }}
-              onClick={() =>
-                onUpdateState((prev) => ({
-                  ...prev,
-                  deadlines: prev.deadlines.map((item) =>
-                    item.id === d.id ? { ...item, done: !item.done } : item
-                  ),
-                }))
-              }
+              key={d.id}
+              className="row-between"
+              style={{
+                padding: '8px 10px',
+                background: cd?.urgent
+                  ? 'rgba(255, 59, 48, 0.08)'
+                  : d.done
+                    ? '#f1f5f9'
+                    : '#f8fafc',
+                borderRadius: 10,
+                marginBottom: 6,
+                opacity: d.done ? 0.65 : 1,
+              }}
             >
-              <div style={{ fontSize: 13, fontWeight: 600, textDecoration: d.done ? 'line-through' : 'none' }}>
-                <CheckCircle2
-                  size={14}
-                  color={d.done ? '#007aff' : '#8e8e93'}
-                  style={{ verticalAlign: 'text-bottom', marginRight: 5 }}
-                />
-                {d.title}
+              <div
+                style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
+                onClick={() =>
+                  onUpdateState((prev) => ({
+                    ...prev,
+                    deadlines: prev.deadlines.map((item) =>
+                      item.id === d.id ? { ...item, done: !item.done } : item
+                    ),
+                  }))
+                }
+              >
+                <div style={{ fontSize: 13, fontWeight: 600, textDecoration: d.done ? 'line-through' : 'none' }}>
+                  <CheckCircle2
+                    size={14}
+                    color={d.done ? '#007aff' : cd?.urgent ? '#ff3b30' : '#8e8e93'}
+                    style={{ verticalAlign: 'text-bottom', marginRight: 5 }}
+                  />
+                  {d.kind === 'exam' && (
+                    <span className="badge badge-amber" style={{ marginRight: 5 }}>
+                      考试
+                    </span>
+                  )}
+                  {d.title}
+                </div>
+                <div className="muted" style={{ marginLeft: 19 }}>
+                  {d.source} · 截止 {d.dueAt}
+                </div>
               </div>
-              <div className="muted" style={{ marginLeft: 19 }}>
-                {d.source} · 截止 {d.dueAt}
+              <div className="row" style={{ gap: 6 }}>
+                {cd && (
+                  <span className={`badge ${cd.urgent ? 'badge-danger' : ''}`}>
+                    {cd.label}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  onClick={() =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      deadlines: prev.deadlines.filter((item) => item.id !== d.id),
+                    }))
+                  }
+                >
+                  删
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-soft btn-sm"
-              onClick={() =>
-                onUpdateState((prev) => ({
-                  ...prev,
-                  deadlines: prev.deadlines.filter((item) => item.id !== d.id),
-                }))
-              }
-            >
-              删
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
             <CalendarClock size={18} color="#dc2626" />
-            期末考试倒计时
+            考试倒计时
           </h2>
-          <span className="muted">{sortedExams.length} 场</span>
+          <div className="row" style={{ gap: 6 }}>
+            <button type="button" className="btn btn-soft btn-sm" onClick={onJumpToJwzx}>
+              教务同步
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={() => void handleExportRemindersICS()}
+            >
+              <CalendarPlus size={12} /> 导出日历
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginBottom: 10 }}>
@@ -612,6 +732,74 @@ export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyT
           </div>
         </div>
       </div>
+      {showCxModal && (
+        <div className="modal-backdrop" onClick={() => setShowCxModal(false)}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>同步学习通作业与考试</h3>
+              {cxLoggedIn && (
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  onClick={() => {
+                    clearChaoxingSession();
+                    setCxLoggedIn(false);
+                    onToast('已清除学习通本地登录态');
+                  }}
+                >
+                  切换账号
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {cxLoggedIn ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={cxBusy}
+                  onClick={() => void handleSyncChaoxing(true)}
+                >
+                  {cxBusy ? '同步中...' : '一键拉取未交作业与在线考试'}
+                </button>
+              ) : (
+                <>
+                  <input
+                    className="input"
+                    type="tel"
+                    placeholder="学习通绑定手机号"
+                    value={cxPhone}
+                    onChange={(e) => setCxPhone(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="学习通登录密码"
+                    value={cxPass}
+                    onChange={(e) => setCxPass(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={cxBusy}
+                    onClick={() => void handleSyncChaoxing(false)}
+                  >
+                    {cxBusy ? '正在登录并扫描课程...' : '登录并同步学习通'}
+                  </button>
+                </>
+              )}
+              <a
+                href="https://i.chaoxing.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-soft"
+                style={{ textDecoration: 'none' }}
+              >
+                打开学习通网页
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

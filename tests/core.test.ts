@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createCipheriv } from 'node:crypto';
 import { calculateGPA, scoreToGradePoint } from '../src/lib/gpa';
 import {
   calculateCurrentWeek,
   daysUntilExam,
   exportCoursesToICS,
+  exportRemindersToICS,
   extractPickupCodes,
+  formatCountdown,
   getLabChecklist,
+  getNextUpcomingClass,
   getSmartHomeSchedule,
   isLabCourse,
   parseCurlCommand,
+  parseDeadlineMs,
 } from '../src/lib/pharmacy';
 import {
   exportBackupJson,
@@ -32,12 +37,17 @@ import {
 import {
   buildProxiedUrl,
   encodeQiangzhiCredentials,
+  encryptChaoxingField,
   getJwzxCaptchaUrl,
   getLife798CaptchaUrl,
   mergeCookieHeader,
+  parseChaoxingCoursesJson,
+  parseChaoxingExamsHtml,
+  parseChaoxingWorksHtml,
   parseHyxsWashList,
   parseLibrarySeatList,
   parseQiangzhiEmptyRoomsHtml,
+  parseQiangzhiExamsHtml,
   parseQiangzhiGradesHtml,
   parseQiangzhiScheduleHtml,
 } from '../src/lib/services';
@@ -550,4 +560,173 @@ test('Netlify Function proxy handles health check, CORS, and host allowlist', as
     new Request('https://demo.netlify.app/api/proxy?target=https://evil.example.com/')
   );
   assert.equal(blocked.status, 403);
+});
+
+test('encryptChaoxingField matches AES-128-CBC PKCS7 cipher spec', async () => {
+  const plain = '13800138000';
+  const cipher = createCipheriv('aes-128-cbc', 'u2oh6Vu^HWe4_AES', 'u2oh6Vu^HWe4_AES');
+  const expected = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]).toString('base64');
+  assert.equal(await encryptChaoxingField(plain), expected);
+});
+
+test('Chaoxing course, work, and exam parsers extract pending deadlines accurately', () => {
+  const nowMs = new Date(2026, 11, 18, 10, 0, 0).getTime();
+  const courses = parseChaoxingCoursesJson({
+    channelList: [
+      { content: { id: 101, cpi: 555, state: 0, course: { data: [{ id: 202, name: '有机化学' }] } } },
+      { content: { id: 102, cpi: 556, state: 1, course: { data: [{ id: 203, name: '已结课实验' }] } } },
+    ],
+  });
+  assert.equal(courses.length, 1);
+  assert.deepEqual(courses[0], { courseId: '202', classId: '101', cpi: '555', name: '有机化学' });
+
+  const workHtml = `
+    <ul class="bottomList">
+      <li>
+        <div class="right-content">
+          <p class="overHidden2 fl">第3章立体化学作业</p>
+          <p class="status fl">未交</p>
+          <div class="time notOver">剩余 18小时30分钟</div>
+        </div>
+      </li>
+      <li>
+        <div class="right-content">
+          <p class="overHidden2 fl">第1章绪论作业</p>
+          <p class="status fl">已完成</p>
+          <div class="time notOver">剩余 2天</div>
+        </div>
+      </li>
+    </ul>`;
+  const works = parseChaoxingWorksHtml(workHtml, '有机化学', nowMs);
+  assert.equal(works.length, 1);
+  assert.equal(works[0].title, '有机化学 · 第3章立体化学作业');
+  assert.equal(works[0].source, '学习通');
+  assert.equal(works[0].kind, 'homework');
+  assert.equal(formatCountdown(works[0].dueAtMs!, nowMs).urgent, true);
+
+  const examHtml = `
+    <ul class="bottomList">
+      <li>
+        <p class="overHidden2">阶段测验二</p>
+        <span class="status">待做</span>
+        <div class="time">2026-12-28 09:00 ~ 2026-12-28 11:00</div>
+      </li>
+      <li>
+        <p class="overHidden2">阶段测验一</p>
+        <span class="status">已完成</span>
+        <div class="time">2026-12-10 09:00</div>
+      </li>
+    </ul>`;
+  const cxExams = parseChaoxingExamsHtml(examHtml, '药用植物学', nowMs);
+  assert.equal(cxExams.deadlines.length, 1);
+  assert.equal(cxExams.deadlines[0].kind, 'exam');
+  assert.equal(cxExams.exams.length, 1);
+  assert.equal(cxExams.exams[0].date, '2026-12-28');
+  assert.equal(cxExams.exams[0].time, '09:00');
+  assert.equal(cxExams.exams[0].location, '学习通线上考试');
+});
+
+test('parseQiangzhiExamsHtml parses exam date, time, room, and seat', () => {
+  const html = `
+    <table id="dataList">
+      <tr>
+        <th>序号</th><th>校区</th><th>考试场次</th><th>课程编号</th>
+        <th>课程名称</th><th>考试时间</th><th>考场</th><th>座位号</th>
+      </tr>
+      <tr>
+        <td>1</td><td>红湘校区</td><td>2026-2027-1</td><td>CHEM101</td>
+        <td>无机化学</td><td>2027-1-12 9:00-11:00</td><td>红湘1教201</td><td>18</td>
+      </tr>
+    </table>`;
+  const exams = parseQiangzhiExamsHtml(html);
+  assert.equal(exams.length, 1);
+  assert.equal(exams[0].courseName, '无机化学');
+  assert.equal(exams[0].date, '2027-01-12');
+  assert.equal(exams[0].time, '09:00');
+  assert.equal(exams[0].location, '红湘1教201');
+  assert.equal(exams[0].seat, '18');
+});
+
+test('countdown helpers, next class lookup, and 24h+2h ICS reminder export work cleanly', () => {
+  const now = new Date(2026, 11, 14, 9, 10, 0); // Monday Week 15, 09:10
+  const nextClass = getNextUpcomingClass(DEMO_FIXTURE_STATE.courses, 15, now);
+  assert.ok(nextClass);
+  assert.equal(nextClass.course.name, '高等数学A1');
+  assert.equal(nextClass.startClock, '10:00');
+  assert.equal(nextClass.minutesUntil, 50);
+
+  const dueSoon = parseDeadlineMs('剩余 5小时30分钟', now.getTime())!;
+  const cdSoon = formatCountdown(dueSoon, now.getTime());
+  assert.equal(cdSoon.urgent, true);
+  assert.equal(cdSoon.label, '剩 5小时30分');
+
+  const dueLater = parseDeadlineMs('2026-12-20 23:59', now.getTime())!;
+  assert.equal(formatCountdown(dueLater, now.getTime()).urgent, false);
+
+  const ics = exportRemindersToICS(
+    [
+      {
+        id: 't1',
+        title: '有机化学实验报告',
+        source: '学习通',
+        dueAt: '2026-12-20 23:59',
+        dueAtMs: dueLater,
+        kind: 'homework',
+        done: false,
+      },
+      {
+        id: 't2',
+        title: '已完成任务不应导出',
+        source: '学习通',
+        dueAt: '2026-12-20 23:59',
+        dueAtMs: dueLater,
+        done: true,
+      },
+    ],
+    [
+      {
+        id: 'ex1',
+        courseName: '高等数学A1',
+        date: '2027-01-12',
+        time: '09:00',
+        location: '红湘1教105',
+        seat: '22',
+      },
+    ]
+  );
+  assert.ok(ics.includes('X-WR-CALNAME:南华作业与考试提醒'));
+  assert.ok(ics.includes('SUMMARY:作业DDL · 有机化学实验报告'));
+  assert.ok(ics.includes('SUMMARY:考试 · 高等数学A1'));
+  assert.ok(!ics.includes('已完成任务不应导出'));
+  assert.ok(ics.includes('TRIGGER:-PT24H'));
+  assert.ok(ics.includes('TRIGGER:-PT2H'));
+});
+
+test('Netlify and Cloudflare proxies allow *.chaoxing.com and forward X-Proxy-Set-Cookie', async (t) => {
+  const mockFetch = t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+    const str = String(url);
+    assert.ok(str.includes('chaoxing.com'), `Unexpected fetch URL: ${str}`);
+    return new Response(JSON.stringify({ status: true }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Set-Cookie': 'UID=12345; Path=/; Domain=.chaoxing.com',
+      },
+    });
+  });
+
+  const netRes = await netlifyProxy(
+    new Request('https://demo.netlify.app/api/proxy?target=https%3A%2F%2Fpassport2.chaoxing.com%2Ffanyalogin', {
+      method: 'POST',
+    })
+  );
+  assert.equal(netRes.status, 200);
+  assert.ok(netRes.headers.get('X-Proxy-Set-Cookie')?.includes('UID=12345'));
+
+  const cfRes = await proxyWorker.fetch(
+    new Request('https://proxy.example.com/?target=https%3A%2F%2Fmooc2-ans.chaoxing.com%2Fmooc2-ans%2Fwork%2Fstu-work'),
+    {}
+  );
+  assert.equal(cfRes.status, 200);
+  assert.equal(mockFetch.mock.callCount(), 2);
 });

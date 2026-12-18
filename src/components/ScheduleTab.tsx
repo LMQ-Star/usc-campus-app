@@ -6,6 +6,7 @@ import {
   exportCoursesToICS,
   isCourseInWeek,
   isLabCourse,
+  shareOrDownloadICS,
 } from '../lib/pharmacy';
 import { fetchJwzxCaptchaDataUrl, syncJwzxSchedule } from '../lib/services';
 
@@ -89,30 +90,8 @@ export function ScheduleTab({
 
   async function handleExportICS() {
     const ics = exportCoursesToICS(state.courses, state.semesterStartDate);
-    if (typeof File !== 'undefined' && navigator.share) {
-      const file = new File([ics], '南华大学课表.ics', { type: 'text/calendar;charset=utf-8' });
-      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file], title: '南华大学课表' });
-          onToast('已调起系统分享，可直接导入到系统日历');
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError') return;
-        }
-      }
-    }
-
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = '南华大学课表.ics';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    navigator.clipboard?.writeText(ics).catch(() => {});
-    onToast('已生成 南华大学课表.ics（同时复制文本备用）');
+    const msg = await shareOrDownloadICS(ics, '南华大学课表.ics', '南华大学课表');
+    if (msg) onToast(msg);
   }
 
   async function handleSyncJwzx() {
@@ -120,11 +99,15 @@ export function ScheduleTab({
     const res = await syncJwzxSchedule(state.endpoints, stuId, stuPass, jwCaptcha);
     setSyncing(false);
     if (res.ok && res.data) {
-      const { courses, grades } = res.data;
+      const { courses, grades, exams } = res.data;
       onUpdateState((prev) => ({
         ...prev,
         courses: courses.length > 0 ? courses : prev.courses,
         grades: grades.length > 0 ? grades : prev.grades,
+        exams:
+          exams.length > 0
+            ? [...prev.exams.filter((ex) => !ex.id.startsWith('jwe-')), ...exams]
+            : prev.exams,
       }));
       setStuPass('');
       setJwCaptcha('');
@@ -547,7 +530,7 @@ export function ScheduleTab({
                 disabled={syncing}
                 onClick={handleSyncJwzx}
               >
-                {syncing ? '同步中...' : '登录并同步课表与成绩'}
+                {syncing ? '同步中...' : '登录并同步课表、成绩与考试'}
               </button>
               <a
                 href={state.endpoints.jwzxBaseUrl}
