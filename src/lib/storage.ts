@@ -9,6 +9,53 @@ import {
 } from './vault';
 
 const STORAGE_KEY = 'usc_qiushi6_app_state_v1';
+const IDB_NAME = 'usc_campus_idb_v1';
+const IDB_STORE = 'kv';
+
+function openKvDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+        req.result.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('IDB open failed'));
+  });
+}
+
+async function idbGet(key: string): Promise<string | null> {
+  try {
+    const db = await openKvDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet(key: string, value: string): Promise<void> {
+  try {
+    const db = await openKvDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore IndexedDB unavailability in Node/private environments.
+  }
+}
 
 function mergeDefaults(parsed: Partial<AppState>): AppState {
   return {
@@ -51,16 +98,28 @@ export function hasLocalAppState(): boolean {
   }
 }
 
-/** Hydrate state from Capacitor native Preferences when localStorage is cleared on iOS/Android. */
+/** Hydrate state from Capacitor native Preferences or IndexedDB when localStorage is cleared. */
 export async function hydrateAppStateFromNative(): Promise<{
   state: AppState | null;
   locked: boolean;
 }> {
   try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      void navigator.storage.persist().catch(() => {});
+    }
     if (hasLocalAppState()) {
       return { state: null, locked: isStorageLocked() };
     }
-    const { value } = await Preferences.get({ key: STORAGE_KEY });
+    let value: string | null = null;
+    try {
+      const res = await Preferences.get({ key: STORAGE_KEY });
+      value = res.value;
+    } catch {
+      value = null;
+    }
+    if (!value) {
+      value = await idbGet(STORAGE_KEY);
+    }
     if (!value) return { state: null, locked: false };
     if (isEncryptedVault(value)) {
       try {
@@ -103,6 +162,7 @@ async function writeRawStorage(raw: string): Promise<void> {
   } catch {
     // Ignore storage quota errors in restricted webviews.
   }
+  await idbSet(STORAGE_KEY, raw);
   try {
     await Preferences.set({ key: STORAGE_KEY, value: raw });
   } catch {
@@ -139,6 +199,9 @@ export async function unlockAppState(passphrase: string): Promise<AppState> {
     } catch {
       raw = null;
     }
+  }
+  if (!raw) {
+    raw = await idbGet(STORAGE_KEY);
   }
   if (!raw || !isEncryptedVault(raw)) {
     throw new Error('当前本地存储未开启加密保险箱');

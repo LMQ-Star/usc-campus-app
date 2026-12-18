@@ -40,7 +40,12 @@ import {
   parseQiangzhiGradesHtml,
   parseQiangzhiScheduleHtml,
 } from '../src/lib/services';
-import { DEFAULT_APP_STATE, HONGXIANG_BUILDINGS, QIUSHI6_LAUNDRY_ROOMS } from '../src/lib/defaults';
+import {
+  DEFAULT_APP_STATE,
+  DEMO_FIXTURE_STATE,
+  HONGXIANG_BUILDINGS,
+  QIUSHI6_LAUNDRY_ROOMS,
+} from '../src/lib/defaults';
 import { compareSemver } from '../src/lib/ota';
 import proxyWorker from '../cloudflare-worker/worker.js';
 
@@ -53,7 +58,7 @@ test('scoreToGradePoint matches USC 5.0 GPA formula', () => {
 });
 
 test('calculateGPA reproduces official USC-Wiki example accurately', () => {
-  const result = calculateGPA(DEFAULT_APP_STATE.grades);
+  const result = calculateGPA(DEMO_FIXTURE_STATE.grades);
   assert.equal(result.totalCredits, 20);
   assert.equal(result.weightedSum, 76.05);
   assert.equal(result.gpa, 3.8025);
@@ -104,8 +109,8 @@ test('extractPickupCodes parses Cainiao, JD, and SF campus SMS texts', () => {
 
 test('exportCoursesToICS produces valid RFC 5545 VCALENDAR with lab alarm', () => {
   const ics = exportCoursesToICS(
-    DEFAULT_APP_STATE.courses.slice(0, 4),
-    DEFAULT_APP_STATE.semesterStartDate
+    DEMO_FIXTURE_STATE.courses.slice(0, 4),
+    DEMO_FIXTURE_STATE.semesterStartDate
   );
   assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
   assert.ok(ics.includes('BEGIN:VEVENT\r\n'));
@@ -411,6 +416,13 @@ test('encrypted local storage lock and unlock guard raw reads', async () => {
 test('buildProxiedUrl, mergeCookieHeader, room 605 defaults, and proxyKey sanitization work', () => {
   assert.equal(DEFAULT_APP_STATE.endpoints.dormRoom, '红湘校区·求是园6栋 605');
   assert.equal(DEFAULT_APP_STATE.endpoints.laundryRoomFid, 'WASHROOMY3EFC8FQQDQAPVLS57ALLFBG');
+  assert.equal(DEFAULT_APP_STATE.courses.length, 0);
+  assert.equal(DEFAULT_APP_STATE.grades.length, 0);
+  assert.equal(DEFAULT_APP_STATE.exams.length, 0);
+  assert.equal(DEFAULT_APP_STATE.pickups.length, 0);
+  assert.equal(DEFAULT_APP_STATE.deadlines.length, 0);
+  assert.equal(DEFAULT_APP_STATE.electricityKwh, 0);
+  assert.equal(DEFAULT_APP_STATE.life798Balance, 0);
 
   const rawTarget = 'http://jwzx.usc.edu.cn:8924/jsxsd/verifycode.servlet';
   assert.equal(buildProxiedUrl(rawTarget, ''), rawTarget);

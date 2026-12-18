@@ -27,11 +27,17 @@ export function App() {
   const [state, setState] = useState<AppState>(() => loadAppState());
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [focusConfig, setFocusConfig] = useState(false);
+  const [openJwzxSync, setOpenJwzxSync] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
+  }, []);
+
+  const handleJumpToJwzx = useCallback(() => {
+    setOpenJwzxSync(true);
+    setActiveTab('schedule');
   }, []);
 
   useEffect(() => {
@@ -69,7 +75,7 @@ export function App() {
       hiddenAtRef.current = null;
       if (
         hiddenAt !== null &&
-        Date.now() - hiddenAt > 60_000 &&
+        Date.now() - hiddenAt > 30 * 60_000 &&
         (vaultPassphrase !== null || isStorageLocked())
       ) {
         setVaultPassphrase(null);
@@ -144,7 +150,7 @@ export function App() {
       }
       await saveEncryptedAppState(state, clean);
       setVaultPassphrase(clean);
-      showToast('已开启 AES-256 隐私保险箱加密（切后台超 60 秒自动锁定）');
+      showToast('已开启 AES-256 保险箱（切后台 30 分钟自动锁定）');
     },
     [state, showToast]
   );
@@ -193,12 +199,12 @@ export function App() {
           <div className="card" style={{ padding: 20 }}>
             <div className="row" style={{ marginBottom: 10 }}>
               <span className="badge">
-                <Lock size={13} /> AES-256-GCM 本地保险箱
+                <Lock size={13} /> AES-256 加密保护
               </span>
             </div>
-            <h2 style={{ margin: '4px 0 6px', fontSize: 20 }}>隐私保险箱已锁定</h2>
-            <p className="muted" style={{ margin: '0 0 14px', fontSize: 13 }}>
-              课表、成绩与平台 Token 已通过 PBKDF2-SHA256 + AES-256-GCM 密文落盘，请输入口令解锁（口令仅驻留内存，不落盘）。
+            <h2 style={{ margin: '4px 0 6px', fontSize: 22 }}>保险箱已锁定</h2>
+            <p className="muted" style={{ margin: '0 0 14px' }}>
+              请输入隐私口令以解锁本地课表与账号凭据。
             </p>
             <form onSubmit={(e) => void handleUnlock(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <input
@@ -232,13 +238,25 @@ export function App() {
             setFocusConfig(true);
             setActiveTab('campus');
           }}
+          onJumpToJwzx={handleJumpToJwzx}
         />
       )}
       {activeTab === 'schedule' && (
-        <ScheduleTab state={state} onUpdateState={handleUpdateState} onToast={showToast} />
+        <ScheduleTab
+          state={state}
+          onUpdateState={handleUpdateState}
+          onToast={showToast}
+          autoOpenSync={openJwzxSync}
+          onClearAutoSync={() => setOpenJwzxSync(false)}
+        />
       )}
       {activeTab === 'study' && (
-        <StudyTab state={state} onUpdateState={handleUpdateState} onToast={showToast} />
+        <StudyTab
+          state={state}
+          onUpdateState={handleUpdateState}
+          onToast={showToast}
+          onJumpToJwzx={handleJumpToJwzx}
+        />
       )}
       {activeTab === 'campus' && (
         <CampusTab

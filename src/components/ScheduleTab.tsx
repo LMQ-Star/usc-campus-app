@@ -13,12 +13,20 @@ interface ScheduleTabProps {
   state: AppState;
   onUpdateState: (updater: (prev: AppState) => AppState) => void;
   onToast: (msg: string) => void;
+  autoOpenSync?: boolean;
+  onClearAutoSync?: () => void;
 }
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
-const COLORS = ['#0d9488', '#2563eb', '#7c3aed', '#d97706', '#059669', '#dc2626', '#db2777'];
+const COLORS = ['#007aff', '#2563eb', '#7c3aed', '#d97706', '#059669', '#dc2626', '#db2777'];
 
-export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps) {
+export function ScheduleTab({
+  state,
+  onUpdateState,
+  onToast,
+  autoOpenSync,
+  onClearAutoSync,
+}: ScheduleTabProps) {
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null);
@@ -50,6 +58,13 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
       setJwCaptchaSrc(src);
     });
   }, [state.endpoints.jwzxBaseUrl, state.endpoints.proxyUrl, state.endpoints.proxyKey]);
+
+  useEffect(() => {
+    if (autoOpenSync) {
+      setShowSync(true);
+      onClearAutoSync?.();
+    }
+  }, [autoOpenSync, onClearAutoSync]);
 
   useEffect(() => {
     if (showSync) {
@@ -191,7 +206,6 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
       <div className="hero-header">
         <div>
           <h1 className="hero-title">课程表</h1>
-          <p className="hero-sub">长按/点击课程查看详情与实验清单</p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-soft btn-sm" onClick={handleExportICS}>
@@ -456,10 +470,7 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
       {showSync && (
         <div className="modal-backdrop" onClick={() => setShowSync(false)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>同步南华教务在线</h3>
-            <p className="muted">
-              目标地址：{state.endpoints.jwzxBaseUrl}（初始密码一般为身份证后6位）
-            </p>
+            <h3 style={{ marginTop: 0 }}>登录南华教务</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
               <input
                 className="input"
@@ -502,8 +513,17 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
                 disabled={syncing}
                 onClick={handleSyncJwzx}
               >
-                {syncing ? '同步课表与成绩中...' : '登录并同步课表与成绩'}
+                {syncing ? '同步中...' : '登录并同步课表与成绩'}
               </button>
+              <a
+                href={state.endpoints.jwzxBaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-soft"
+                style={{ textDecoration: 'none' }}
+              >
+                打开教务网站
+              </a>
             </div>
           </div>
         </div>

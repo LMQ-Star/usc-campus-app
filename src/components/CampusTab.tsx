@@ -261,8 +261,8 @@ export function CampusTab({
     <div className="page">
       <div className="hero-header">
         <div>
-          <h1 className="hero-title">校园生活 & 设置</h1>
-          <p className="hero-sub">红湘校区 · 找空教室/图书馆 · 校车 · 抓包配置</p>
+          <h1 className="hero-title">校园</h1>
+          <p className="hero-sub">红湘校区</p>
         </div>
         <span className="badge">USC</span>
       </div>
@@ -270,8 +270,8 @@ export function CampusTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Armchair size={17} color="#0d9488" />
-            自习找位置 · 空教室 / 图书馆选座
+            <Armchair size={17} color="#007aff" />
+            自习与座位
           </h2>
           <div className="chip-row">
             <button
@@ -420,8 +420,8 @@ export function CampusTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Compass size={17} color="#0d9488" />
-            南华高频入口一键聚合
+            <Compass size={17} color="#007aff" />
+            校园官网直达
           </h2>
         </div>
         <div className="grid-2">
@@ -487,13 +487,10 @@ export function CampusTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Wifi size={17} color="#0284c7" />
-            USC WiFi 快速认证
+            <Wifi size={17} color="#007aff" />
+            校园网认证
           </h2>
         </div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          账号为学号，默认密码通常为身份证后6位（限同时连接2台设备）
-        </p>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div className="grid-2">
             <input
@@ -519,8 +516,8 @@ export function CampusTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Phone size={17} color="#059669" />
-            求是园6栋 应急与报修电话
+            <Phone size={17} color="#34c759" />
+            校园热线
           </h2>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -545,8 +542,8 @@ export function CampusTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Settings size={17} color="#475569" />
-            接口配置 · 热更新 & 备份
+            <Settings size={17} color="#6e6e73" />
+            设置与备份
           </h2>
           <div className="row" style={{ gap: 6 }}>
             <button
@@ -555,14 +552,14 @@ export function CampusTab({
               disabled={otaBusy}
               onClick={handleCheckOta}
             >
-              {otaBusy ? '检查中' : `检查更新 v${getCurrentOtaVersion()}`}
+              {otaBusy ? '检查中' : `v${getCurrentOtaVersion()}`}
             </button>
             <button
               type="button"
               className="btn btn-soft btn-sm"
               onClick={() => setShowConfig((v) => !v)}
             >
-              {showConfig ? '收起' : '展开配置'}
+              {showConfig ? '收起' : '配置'}
             </button>
           </div>
         </div>
@@ -570,8 +567,8 @@ export function CampusTab({
         {showConfig && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
             <div className="metric-box">
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 6 }}>
-                粘贴 Reqable cURL 一键识别填入
+              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6 }}>
+                cURL 快速导入
               </div>
               <textarea
                 className="textarea"
@@ -607,10 +604,10 @@ export function CampusTab({
                 </button>
               </div>
             </div>
-            <label className="muted">网页端转发代理 URL（Cloudflare Worker，解决 Safari 跨域/HTTP 限制）</label>
+            <label className="muted">转发代理</label>
             <input
               className="input"
-              placeholder="https://usc-campus-proxy.你的子域.workers.dev"
+              placeholder="https://xxx.workers.dev"
               value={state.endpoints.proxyUrl}
               onChange={(e) =>
                 onUpdateState((prev) => ({
@@ -626,8 +623,8 @@ export function CampusTab({
                 autoComplete="off"
                 placeholder={
                   state.endpoints.proxyKey
-                    ? `已绑定密钥：${maskSecret(state.endpoints.proxyKey)}`
-                    : '可选代理访问密钥 X-Proxy-Key（Worker 配了 PROXY_KEY 再填）'
+                    ? `密钥：${maskSecret(state.endpoints.proxyKey)}`
+                    : '代理密钥（可选）'
                 }
                 value={state.endpoints.proxyKey}
                 onChange={(e) =>
@@ -662,7 +659,7 @@ export function CampusTab({
                 复制网页专属链接
               </button>
             </div>
-            <label className="muted">宿舍楼栋/房间号</label>
+            <label className="muted">宿舍房间</label>
             <input
               className="input"
               value={state.endpoints.dormRoom}
@@ -673,7 +670,7 @@ export function CampusTab({
                 }))
               }
             />
-            <label className="muted">教务系统地址（强智）</label>
+            <label className="muted">教务系统</label>
             <input
               className="input"
               value={state.endpoints.jwzxBaseUrl}
@@ -684,7 +681,7 @@ export function CampusTab({
                 }))
               }
             />
-            <label className="muted">慧生活 798 网关（已内置真实网关，支持首页免抓包短信登录）</label>
+            <label className="muted">慧生活 798</label>
             <input
               className="input"
               placeholder="https://i.ilife798.com/api/v1"
@@ -742,7 +739,7 @@ export function CampusTab({
                 }
               />
             </div>
-            <label className="muted">电费查询 URL / 桓延新盛（已内置真实后端与求是园6栋ID）</label>
+            <label className="muted">电费与洗衣</label>
             <input
               className="input"
               placeholder="求是园6栋电费查询接口 URL"
@@ -858,13 +855,13 @@ export function CampusTab({
           type="password"
           autoComplete="off"
           style={{ marginBottom: 8 }}
-          placeholder="可选备份口令（留空导脱敏 JSON；填口令可导 AES-256 全量备份或解密导入）"
+          placeholder="备份口令（留空导出脱敏数据）"
           value={backupPass}
           onChange={(e) => setBackupPass(e.target.value)}
         />
         <div className="row" style={{ marginBottom: 8 }}>
           <button type="button" className="btn btn-soft btn-sm" style={{ flex: 1 }} onClick={() => void handleExportJson()}>
-            <Download size={13} /> {backupPass.trim() ? '加密导出' : '脱敏导出 JSON'}
+            <Download size={13} /> {backupPass.trim() ? '加密导出' : '脱敏导出'}
           </button>
           <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => void handleImportJson()}>
             <Upload size={13} /> 导入恢复
@@ -874,7 +871,7 @@ export function CampusTab({
             className="btn btn-soft btn-sm"
             onClick={() => {
               onUpdateState(() => DEFAULT_APP_STATE);
-              onToast('已重置为药学大一默认示例数据');
+              onToast('已重置默认配置');
             }}
           >
             重置
@@ -884,7 +881,7 @@ export function CampusTab({
         <textarea
           className="textarea"
           rows={3}
-          placeholder="导出后的 JSON 会显示在这里，或粘贴旧备份点“导入恢复”..."
+          placeholder="粘贴备份 JSON 或加密密文..."
           value={backupText}
           onChange={(e) => setBackupText(e.target.value)}
         />
@@ -892,13 +889,13 @@ export function CampusTab({
 
       <div className="card">
         <div className="card-header">
-          <h3 className="card-title">隐私加密保险箱</h3>
+          <h3 className="card-title">隐私锁</h3>
           <span className={`badge ${vaultEnabled ? '' : 'badge-amber'}`}>
-            {vaultEnabled ? 'AES-256-GCM 保护中' : '未开启锁屏保护'}
+            {vaultEnabled ? 'AES-256 已保护' : '未开启'}
           </span>
         </div>
-        <p className="muted" style={{ margin: '0 0 10px', fontSize: 12 }}>
-          开启后本地与原生防重签备份全部以 PBKDF2-SHA256 + AES-256-GCM 密文保存，切后台超 60 秒自动锁定并清空内存凭据。
+        <p className="muted" style={{ margin: '0 0 10px' }}>
+          本地与备份均以 AES-256 加密存储，切后台 30 分钟自动锁定。
         </p>
         {vaultEnabled ? (
           <div className="row">

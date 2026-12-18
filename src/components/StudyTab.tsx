@@ -17,11 +17,12 @@ interface StudyTabProps {
   state: AppState;
   onUpdateState: (updater: (prev: AppState) => AppState) => void;
   onToast: (msg: string) => void;
+  onJumpToJwzx: () => void;
 }
 
 const DDL_SOURCES: Array<'全部' | DeadlineSource> = ['全部', '学习通', '知到', '实验报告', '其他'];
 
-export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
+export function StudyTab({ state, onUpdateState, onToast, onJumpToJwzx }: StudyTabProps) {
   const [gradeName, setGradeName] = useState('');
   const [gradeCredit, setGradeCredit] = useState('2');
   const [gradeScore, setGradeScore] = useState('88');
@@ -126,8 +127,7 @@ export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
     <div className="page">
       <div className="hero-header">
         <div>
-          <h1 className="hero-title">学业与绩点</h1>
-          <p className="hero-sub">南华 5.0 制 GPA 模拟 · 到梦空间 · 作业 DDL</p>
+          <h1 className="hero-title">学业</h1>
         </div>
         <span className="badge">药学大一</span>
       </div>
@@ -135,34 +135,54 @@ export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <GraduationCap size={18} color="#0d9488" />
-            南华 5.0 GPA 计算器
+            <GraduationCap size={18} color="#007aff" />
+            绩点统计
           </h2>
-          <span className="muted">60分=1.0 · 每+1分+0.1</span>
+          <span className="muted">5.0 制</span>
         </div>
 
         <div
           style={{
-            background: 'linear-gradient(135deg, #0d9488, #0f766e)',
+            background: 'linear-gradient(135deg, #007aff, #32ade6)',
             color: '#fff',
-            borderRadius: 14,
-            padding: 14,
+            borderRadius: 18,
+            padding: 15,
             marginBottom: 12,
           }}
         >
           <div className="row-between">
             <div>
-              <div style={{ fontSize: 12, opacity: 0.88 }}>当前加权平均绩点</div>
-              <div style={{ fontSize: 32, fontWeight: 800, letterSpacing: -1 }}>
-                {gpaStats.gpa.toFixed(4)}
+              <div style={{ fontSize: 12, opacity: 0.88 }}>当前加权绩点</div>
+              <div style={{ fontSize: 32, fontWeight: 700, letterSpacing: -1, fontVariantNumeric: 'tabular-nums' }}>
+                {state.grades.length > 0 ? gpaStats.gpa.toFixed(4) : '--'}
               </div>
             </div>
             <div style={{ textAlign: 'right', fontSize: 12, opacity: 0.92 }}>
               <div>总学分：{gpaStats.totalCredits}</div>
-              <div>学分×绩点：{gpaStats.weightedSum}</div>
+              <div>已修：{state.grades.length} 门</div>
             </div>
           </div>
         </div>
+
+        {state.grades.length === 0 && (
+          <div className="row-between" style={{ marginBottom: 10 }}>
+            <span className="muted">暂无成绩记录</span>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToJwzx}>
+                登录教务同步
+              </button>
+              <a
+                href={state.endpoints.jwzxBaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-soft btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                官网
+              </a>
+            </div>
+          </div>
+        )}
 
         <div className="row" style={{ marginBottom: 10 }}>
           <input
@@ -255,11 +275,22 @@ export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
         <div className="card-header">
           <h2 className="card-title">
             <Award size={18} color="#d97706" />
-            第二课堂（到梦空间）
+            第二课堂
           </h2>
-          <span className="badge">
-            {scCurrent.toFixed(1)} / {scTarget.toFixed(1)} 分
-          </span>
+          <div className="row" style={{ gap: 6 }}>
+            <span className="badge">
+              {scCurrent.toFixed(1)} / {scTarget.toFixed(1)}
+            </span>
+            <a
+              href="https://www.5idream.net/"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-soft btn-sm"
+              style={{ textDecoration: 'none' }}
+            >
+              到梦空间
+            </a>
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -321,9 +352,18 @@ export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <ClipboardList size={18} color="#2563eb" />
-            网课 & 实验报告 DDL
+            <ClipboardList size={18} color="#007aff" />
+            作业与 DDL
           </h2>
+          <a
+            href="https://i.chaoxing.com/"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-soft btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            学习通
+          </a>
         </div>
 
         <div className="chip-row" style={{ marginBottom: 10 }}>
@@ -400,7 +440,7 @@ export function StudyTab({ state, onUpdateState, onToast }: StudyTabProps) {
               <div style={{ fontSize: 13, fontWeight: 600, textDecoration: d.done ? 'line-through' : 'none' }}>
                 <CheckCircle2
                   size={14}
-                  color={d.done ? '#0d9488' : '#94a3b8'}
+                  color={d.done ? '#007aff' : '#8e8e93'}
                   style={{ verticalAlign: 'text-bottom', marginRight: 5 }}
                 />
                 {d.title}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -39,6 +39,7 @@ interface HomeTabProps {
   onUpdateState: (updater: (prev: AppState) => AppState) => void;
   onToast: (msg: string) => void;
   onJumpToConfig: () => void;
+  onJumpToJwzx: () => void;
 }
 
 const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -60,6 +61,7 @@ export function HomeTab({
   onUpdateState,
   onToast,
   onJumpToConfig,
+  onJumpToJwzx,
 }: HomeTabProps) {
   const [selectedWeekday, setSelectedWeekday] = useState<number>(getTodayWeekday);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -97,6 +99,27 @@ export function HomeTab({
     return () => window.clearInterval(timer);
   }, [state.activeWater, state.activeLaundry]);
 
+  const hasAutoRefreshedRef = useRef(false);
+  useEffect(() => {
+    if (hasAutoRefreshedRef.current) return;
+    if (!state.endpoints.life798.token && !state.endpoints.laundryToken) return;
+    hasAutoRefreshedRef.current = true;
+    if (state.endpoints.life798.token) {
+      void fetchLife798Wallet(state.endpoints).then((res) => {
+        if (res.ok && res.data) {
+          onUpdateState((prev) => ({ ...prev, life798Balance: res.data!.balance }));
+        }
+      });
+    }
+    if (state.endpoints.laundryToken) {
+      void queryLaundryStatus(state.endpoints).then((res) => {
+        if (res.ok && res.data) {
+          setLaundryMachines(res.data);
+        }
+      });
+    }
+  }, [state.endpoints, onUpdateState]);
+
   useEffect(() => {
     if (state.activeLaundry && laundryRemainSec === 0) {
       const doneLabel = state.activeLaundry.label;
@@ -112,11 +135,20 @@ export function HomeTab({
   const labCoursesToday = dayCourses.filter((c) => isLabCourse(c.name));
   const pendingPickups = state.pickups.filter((p) => !p.picked);
   const pendingDeadlines = state.deadlines.filter((d) => !d.done).slice(0, 3);
-  const lowPower = state.electricityKwh < 15;
+  const hasElecData = state.electricityKwh > 0 || state.electricityBalance > 0;
+  const lowPower = hasElecData && state.electricityKwh < 15;
   const nextExam = state.exams
     .map((exam) => ({ exam, days: daysUntilExam(exam.date) }))
     .filter((item) => item.days >= 0 && item.days <= 30)
     .sort((a, b) => a.days - b.days)[0];
+
+  function openWeChatMiniProgram(name: string) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(name).catch(() => {});
+    }
+    onToast(`已复制「${name}」，正在打开微信`);
+    window.location.href = 'weixin://';
+  }
 
   async function handleToggleWater() {
     const nextAction = waterRunning ? 'stop' : 'start';
@@ -355,7 +387,7 @@ export function HomeTab({
     <div className="page">
       <div className="hero-header">
         <div>
-          <h1 className="hero-title">早安，药学人</h1>
+          <h1 className="hero-title">今日</h1>
           <div className="row" style={{ gap: 6, marginTop: 2 }}>
             <p className="hero-sub" style={{ margin: 0 }}>
               第 {state.currentWeek} 周 · {WEEKDAY_NAMES[selectedWeekday - 1]}
@@ -363,14 +395,14 @@ export function HomeTab({
             <button
               type="button"
               className="btn btn-soft btn-sm"
-              style={{ padding: '2px 7px', fontSize: 11 }}
+              style={{ padding: '2px 8px', fontSize: 11 }}
               onClick={() => {
                 const autoWeek = calculateCurrentWeek(state.semesterStartDate);
                 onUpdateState((prev) => ({ ...prev, currentWeek: autoWeek }));
-                onToast(`已按开学日期 ${state.semesterStartDate} 校准为第 ${autoWeek} 周`);
+                onToast(`已校准为第 ${autoWeek} 周`);
               }}
             >
-              自动校准周次
+              校准
             </button>
           </div>
         </div>
@@ -384,37 +416,80 @@ export function HomeTab({
         </div>
       </div>
 
-      <div className="chip-row">
-        {WEEKDAY_NAMES.map((name, idx) => {
-          const wd = idx + 1;
-          return (
-            <button
-              key={wd}
-              type="button"
-              className={`chip ${selectedWeekday === wd ? 'active' : ''}`}
-              onClick={() => setSelectedWeekday(wd)}
-            >
-              {name}
-            </button>
-          );
-        })}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+        <div className="metric-box" style={{ padding: '10px 12px' }}>
+          <div className="metric-label">今日课程</div>
+          <div className="metric-value" style={{ fontSize: 19, marginTop: 2 }}>
+            {state.courses.length > 0 ? `${dayCourses.length} 节` : '--'}
+          </div>
+        </div>
+        <div className="metric-box" style={{ padding: '10px 12px' }}>
+          <div className="metric-label">水费余额</div>
+          <div className="metric-value" style={{ fontSize: 19, marginTop: 2 }}>
+            {state.endpoints.life798.token ? `¥${state.life798Balance.toFixed(1)}` : '--'}
+          </div>
+        </div>
+        <div className="metric-box" style={{ padding: '10px 12px' }}>
+          <div className="metric-label">6楼空闲</div>
+          <div className="metric-value" style={{ fontSize: 19, marginTop: 2 }}>
+            {laundryMachines.length > 0
+              ? `${laundryMachines.filter((m) => m.free).length} 台`
+              : '--'}
+          </div>
+        </div>
       </div>
+
+      {state.courses.length > 0 && (
+        <div className="chip-row">
+          {WEEKDAY_NAMES.map((name, idx) => {
+            const wd = idx + 1;
+            return (
+              <button
+                key={wd}
+                type="button"
+                className={`chip ${selectedWeekday === wd ? 'active' : ''}`}
+                onClick={() => setSelectedWeekday(wd)}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <BookOpen size={17} color="#0d9488" />
-            {WEEKDAY_NAMES[selectedWeekday - 1]}课表（{dayCourses.length} 节）
+            <BookOpen size={17} color="#007aff" />
+            {WEEKDAY_NAMES[selectedWeekday - 1]}课表（{dayCourses.length}）
           </h2>
           {labCoursesToday.length > 0 && (
             <span className="badge badge-amber">
-              <FlaskConical size={12} /> 含实验课
+              <FlaskConical size={12} /> 含实验
             </span>
           )}
         </div>
 
-        {dayCourses.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>今天没有排课，适合去图书馆或补个觉。</p>
+        {state.courses.length === 0 ? (
+          <div className="row-between">
+            <span className="muted">登录后同步真实课表</span>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToJwzx}>
+                登录教务
+              </button>
+              <a
+                href={state.endpoints.jwzxBaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-soft btn-sm"
+                style={{ textDecoration: 'none' }}
+              >
+                官网
+              </a>
+            </div>
+          </div>
+        ) : dayCourses.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>今日无课</p>
         ) : (
           dayCourses.map((course) => {
             const startClock = SECTION_TIMES[course.startSection]?.start ?? '08:00';
@@ -462,11 +537,11 @@ export function HomeTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Droplets size={17} color="#0284c7" />
-            寝室水电 · {state.endpoints.dormRoom}
+            <Droplets size={17} color="#007aff" />
+            宿舍水电
           </h2>
           <button type="button" className="btn btn-soft btn-sm" onClick={onJumpToConfig}>
-            接口配置
+            配置
           </button>
         </div>
 
@@ -488,29 +563,46 @@ export function HomeTab({
               className="metric-value"
               style={{ color: lowPower ? 'var(--danger)' : 'var(--text)', marginTop: 4 }}
             >
-              {state.electricityKwh} <span style={{ fontSize: 12, fontWeight: 600 }}>度</span>
+              {hasElecData ? (
+                <>
+                  {state.electricityKwh} <span style={{ fontSize: 12, fontWeight: 600 }}>度</span>
+                </>
+              ) : (
+                '--'
+              )}
             </div>
-            <div className="row-between" style={{ marginTop: 4 }}>
-              <span className={lowPower ? 'badge badge-danger' : 'muted'}>
-                {lowPower ? '低于15度请充值' : `约 ¥${state.electricityBalance}`}
-              </span>
+            <div className="row" style={{ marginTop: 6, gap: 6 }}>
+              {hasElecData ? (
+                <span className={lowPower ? 'badge badge-danger' : 'muted'} style={{ flex: 1 }}>
+                  {lowPower ? '请充值' : `¥${state.electricityBalance}`}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  style={{ flex: 1, padding: '4px 6px' }}
+                  onClick={() => openWeChatMiniProgram('南华大学微校园')}
+                >
+                  微信查电费
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-soft btn-sm"
-                style={{ padding: '2px 6px', fontSize: 11 }}
+                style={{ padding: '4px 8px' }}
                 onClick={() => {
-                  setKwhInput(String(state.electricityKwh));
+                  setKwhInput(hasElecData ? String(state.electricityKwh) : '');
                   setEditingElec((v) => !v);
                 }}
               >
-                校准
+                录入
               </button>
             </div>
           </div>
 
           <div className="metric-box">
             <div className="row-between">
-              <span className="metric-label">慧生活 798 余额</span>
+              <span className="metric-label">慧生活 798</span>
               <div className="row" style={{ gap: 4 }}>
                 {state.endpoints.life798.token && (
                   <button
@@ -526,29 +618,40 @@ export function HomeTab({
                 <button
                   type="button"
                   className="btn btn-soft btn-sm"
-                  style={{ padding: '2px 6px', fontSize: 11 }}
+                  style={{ padding: '2px 7px', fontSize: 11 }}
                   onClick={() => setShowLifeModal(true)}
                 >
-                  {state.endpoints.life798.deviceId ? '切换' : '登录'}
+                  {state.endpoints.life798.token ? '切换' : '登录'}
                 </button>
               </div>
             </div>
             <div className="metric-value" style={{ marginTop: 4 }}>
-              ¥{state.life798Balance.toFixed(2)}
+              {state.endpoints.life798.token ? `¥${state.life798Balance.toFixed(2)}` : '--'}
             </div>
             <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-              {state.endpoints.life798.deviceName || '未登录 · 点右上角绑定'}
+              {state.endpoints.life798.deviceName || (state.endpoints.life798.token ? '未选设备' : '未登录')}
             </div>
             <div style={{ marginTop: 6 }}>
-              <button
-                type="button"
-                className={`btn btn-sm ${waterRunning ? 'btn-danger' : 'btn-primary'}`}
-                style={{ width: '100%' }}
-                onClick={handleToggleWater}
-              >
-                <Zap size={13} />
-                {waterRunning ? `停水结算 ${formatMMSS(waterElapsedSec)}` : '一键接水/洗澡'}
-              </button>
+              {state.endpoints.life798.token ? (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${waterRunning ? 'btn-danger' : 'btn-primary'}`}
+                  style={{ width: '100%' }}
+                  onClick={handleToggleWater}
+                >
+                  <Zap size={13} />
+                  {waterRunning ? `停水 ${formatMMSS(waterElapsedSec)}` : '接水 / 洗澡'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ width: '100%' }}
+                  onClick={() => setShowLifeModal(true)}
+                >
+                  登录慧生活 798
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -589,8 +692,8 @@ export function HomeTab({
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
-            <Timer size={17} color="#0d9488" />
-            求是园6栋 洗衣（桓延新盛）
+            <Timer size={17} color="#007aff" />
+            宿舍洗衣
           </h2>
           <div className="row" style={{ gap: 6 }}>
             <button
@@ -601,7 +704,7 @@ export function HomeTab({
               {state.endpoints.laundryToken ? '已登录' : '登录'}
             </button>
             <button type="button" className="btn btn-soft btn-sm" onClick={() => handleRefreshLaundry()}>
-              <RefreshCw size={12} /> 查空闲
+              <RefreshCw size={12} /> 刷新
             </button>
           </div>
         </div>
@@ -644,11 +747,34 @@ export function HomeTab({
           </div>
         )}
 
+        {!state.endpoints.laundryToken && laundryMachines.length === 0 && (
+          <div className="row" style={{ marginBottom: 10 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ flex: 1 }}
+              onClick={() => setShowHyxsModal(true)}
+            >
+              登录桓延新盛
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              style={{ flex: 1 }}
+              onClick={() => openWeChatMiniProgram('桓延新盛智慧服务')}
+            >
+              打开微信
+            </button>
+          </div>
+        )}
+
         {laundryRemainSec > 0 ? (
-          <div className="row-between" style={{ background: '#f0fdfa', padding: 12, borderRadius: 12 }}>
+          <div
+            className="row-between"
+            style={{ background: 'rgba(0, 122, 255, 0.08)', padding: 12, borderRadius: 14 }}
+          >
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>{laundryLabel} 进行中</div>
-              <div className="muted">结束前 2 分钟将推送提醒取衣</div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>{laundryLabel} 进行中</div>
             </div>
             <div className="row">
               <strong style={{ fontSize: 20, color: 'var(--primary-dark)' }}>
@@ -754,9 +880,9 @@ export function HomeTab({
         )}
 
         <div className="divider" />
-        <div className="muted" style={{ marginBottom: 6 }}>近期未完成作业/报告：</div>
+        <div className="muted" style={{ marginBottom: 6 }}>待办截止</div>
         {pendingDeadlines.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>近期任务已全部清零</p>
+          <p className="muted" style={{ margin: 0 }}>暂无待办</p>
         ) : (
           pendingDeadlines.map((d) => (
             <div key={d.id} className="row-between" style={{ padding: '4px 0' }}>
@@ -957,9 +1083,6 @@ export function HomeTab({
                 </button>
               )}
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>
-              后端地址：{state.endpoints.laundryUrl}（已内置求是园6栋 1–8 楼真实房间 ID）
-            </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
               <input
                 className="input"
@@ -991,7 +1114,7 @@ export function HomeTab({
                 disabled={hyxsBusy}
                 onClick={handleLoginHyxs}
               >
-                {hyxsBusy ? '登录查询中...' : '登录并同步求是园6栋机器状态'}
+                {hyxsBusy ? '登录中...' : '登录并同步'}
               </button>
             </div>
           </div>

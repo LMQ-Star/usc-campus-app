@@ -9,7 +9,24 @@ import type {
   Life798Device,
 } from '../types';
 
+const JWZX_COOKIE_KEY = 'usc_jwzx_session_v1';
 let jwzxProxyCookie = '';
+
+function readSavedJwzxCookie(): string {
+  try {
+    return localStorage.getItem(JWZX_COOKIE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeSavedJwzxCookie(cookie: string): void {
+  try {
+    localStorage.setItem(JWZX_COOKIE_KEY, cookie);
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
 
 /** Rewrite target URL through the configured Cloudflare Worker proxy on web builds. */
 export function buildProxiedUrl(
@@ -67,8 +84,9 @@ async function proxyFetch(
     return fetch(targetUrl, init);
   }
   const headers = new Headers(init?.headers);
-  if (useJwzxCookie && jwzxProxyCookie) {
-    headers.set('X-Proxy-Cookie', jwzxProxyCookie);
+  if (useJwzxCookie) {
+    if (!jwzxProxyCookie) jwzxProxyCookie = readSavedJwzxCookie();
+    if (jwzxProxyCookie) headers.set('X-Proxy-Cookie', jwzxProxyCookie);
   }
   if (proxyKey?.trim()) {
     headers.set('X-Proxy-Key', proxyKey.trim());
@@ -82,6 +100,7 @@ async function proxyFetch(
     const setCookie = res.headers.get('X-Proxy-Set-Cookie');
     if (setCookie) {
       jwzxProxyCookie = mergeCookieHeader(jwzxProxyCookie, setCookie);
+      writeSavedJwzxCookie(jwzxProxyCookie);
     }
   }
   return res;

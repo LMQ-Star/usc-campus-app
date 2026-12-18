@@ -1,6 +1,6 @@
 import type { AppState } from '../types';
 
-export const DEFAULT_APP_STATE: AppState = {
+export const DEMO_FIXTURE_STATE: AppState = {
   semesterStartDate: '2026-09-07',
   currentWeek: 15,
   courses: [
@@ -246,6 +246,29 @@ export const DEFAULT_APP_STATE: AppState = {
     proxyKey: '',
     dormRoom: '红湘校区·求是园6栋 605',
   },
+};
+
+export const DEFAULT_APP_STATE: AppState = {
+  semesterStartDate: DEMO_FIXTURE_STATE.semesterStartDate,
+  currentWeek: DEMO_FIXTURE_STATE.currentWeek,
+  courses: [],
+  grades: [],
+  exams: [],
+  campusRun: {
+    completedKm: 0,
+    targetKm: 60,
+    completedCount: 0,
+    targetCount: 30,
+  },
+  pickups: [],
+  deadlines: [],
+  secondClass: DEMO_FIXTURE_STATE.secondClass.map((item) => ({ ...item, current: 0 })),
+  electricityKwh: 0,
+  electricityBalance: 0,
+  life798Balance: 0,
+  activeLaundry: null,
+  activeWater: null,
+  endpoints: { ...DEMO_FIXTURE_STATE.endpoints },
 };
 
 export const HONGXIANG_BUILDINGS = [
