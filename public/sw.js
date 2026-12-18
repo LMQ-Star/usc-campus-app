@@ -1,4 +1,4 @@
-const CACHE_NAME = 'usc-campus-shell-v2';
+const CACHE_NAME = 'usc-campus-shell-v3';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -30,7 +30,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/'
   ) {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();

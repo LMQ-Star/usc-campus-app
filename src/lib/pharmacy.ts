@@ -26,6 +26,73 @@ export function getLabChecklist(name: string): string[] {
   return ['白大褂', '实验预习报告', '护目镜/一次性手套', '实验记录本'];
 }
 
+export interface SmartHomeSchedule {
+  week: number;
+  weekday: number;
+  isTomorrow: boolean;
+  courses: Course[];
+}
+
+function parseHHMMToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+/**
+ * Show today's courses by default; switch automatically to tomorrow's schedule
+ * once today's last class has ended (or after 21:00 if today has no classes).
+ */
+export function getSmartHomeSchedule(
+  courses: Course[],
+  currentWeek: number,
+  now: Date = new Date(),
+  forceTomorrow: boolean | null = null
+): SmartHomeSchedule {
+  const jsDay = now.getDay();
+  const todayWeekday = jsDay === 0 ? 7 : jsDay;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const todayCourses = courses
+    .filter((c) => isCourseInWeek(c, currentWeek) && c.weekday === todayWeekday)
+    .sort((a, b) => a.startSection - b.startSection);
+
+  let autoTomorrow = false;
+  if (todayCourses.length > 0) {
+    const lastEndMinutes = Math.max(
+      ...todayCourses.map((c) => {
+        const endSection = Math.min(10, c.startSection + c.span - 1);
+        return parseHHMMToMinutes(SECTION_TIMES[endSection]?.end ?? '20:40');
+      })
+    );
+    autoTomorrow = nowMinutes >= lastEndMinutes;
+  } else {
+    autoTomorrow = nowMinutes >= 21 * 60;
+  }
+
+  const showTomorrow = typeof forceTomorrow === 'boolean' ? forceTomorrow : autoTomorrow;
+  if (!showTomorrow) {
+    return {
+      week: currentWeek,
+      weekday: todayWeekday,
+      isTomorrow: false,
+      courses: todayCourses,
+    };
+  }
+
+  const nextWeekday = todayWeekday === 7 ? 1 : todayWeekday + 1;
+  const nextWeek = todayWeekday === 7 ? Math.min(20, currentWeek + 1) : currentWeek;
+  const tomorrowCourses = courses
+    .filter((c) => isCourseInWeek(c, nextWeek) && c.weekday === nextWeekday)
+    .sort((a, b) => a.startSection - b.startSection);
+
+  return {
+    week: nextWeek,
+    weekday: nextWeekday,
+    isTomorrow: true,
+    courses: tomorrowCourses,
+  };
+}
+
 /** Check whether a course occurs on the given teaching week. */
 export function isCourseInWeek(course: Course, week: number): boolean {
   if (week < course.startWeek || week > course.endWeek) return false;

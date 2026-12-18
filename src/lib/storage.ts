@@ -57,23 +57,79 @@ async function idbSet(key: string, value: string): Promise<void> {
   }
 }
 
+function isLegacyDemoCourses(courses: unknown): boolean {
+  if (!Array.isArray(courses) || courses.length === 0) return false;
+  const first = courses[0] as Record<string, unknown> | undefined;
+  return first?.id === 'c1' && first?.name === '无机化学' && first?.teacher === '王明远';
+}
+
 function mergeDefaults(parsed: Partial<AppState>): AppState {
+  const ep = parsed.endpoints;
+  const hasRealAuth = Boolean(ep?.life798?.token?.trim() || ep?.laundryToken?.trim());
+  const stripLegacyDemo = !hasRealAuth && isLegacyDemoCourses(parsed.courses);
+  const baseEndpoints = stripLegacyDemo
+    ? DEFAULT_APP_STATE.endpoints
+    : { ...DEFAULT_APP_STATE.endpoints, ...(ep ?? {}) };
+
   return {
     ...DEFAULT_APP_STATE,
     ...parsed,
-    exams: Array.isArray(parsed.exams) ? parsed.exams : DEFAULT_APP_STATE.exams,
-    campusRun: {
-      ...DEFAULT_APP_STATE.campusRun,
-      ...(parsed.campusRun ?? {}),
-    },
+    courses: stripLegacyDemo
+      ? []
+      : Array.isArray(parsed.courses)
+        ? parsed.courses
+        : DEFAULT_APP_STATE.courses,
+    grades: stripLegacyDemo
+      ? []
+      : Array.isArray(parsed.grades)
+        ? parsed.grades
+        : DEFAULT_APP_STATE.grades,
+    exams: stripLegacyDemo
+      ? []
+      : Array.isArray(parsed.exams)
+        ? parsed.exams
+        : DEFAULT_APP_STATE.exams,
+    pickups: stripLegacyDemo
+      ? []
+      : Array.isArray(parsed.pickups)
+        ? parsed.pickups
+        : DEFAULT_APP_STATE.pickups,
+    deadlines: stripLegacyDemo
+      ? []
+      : Array.isArray(parsed.deadlines)
+        ? parsed.deadlines
+        : DEFAULT_APP_STATE.deadlines,
+    secondClass: stripLegacyDemo
+      ? DEFAULT_APP_STATE.secondClass
+      : Array.isArray(parsed.secondClass)
+        ? parsed.secondClass
+        : DEFAULT_APP_STATE.secondClass,
+    electricityKwh: stripLegacyDemo
+      ? 0
+      : (parsed.electricityKwh ?? DEFAULT_APP_STATE.electricityKwh),
+    electricityBalance: stripLegacyDemo
+      ? 0
+      : (parsed.electricityBalance ?? DEFAULT_APP_STATE.electricityBalance),
+    life798Balance: stripLegacyDemo
+      ? 0
+      : (parsed.life798Balance ?? DEFAULT_APP_STATE.life798Balance),
+    campusRun: stripLegacyDemo
+      ? DEFAULT_APP_STATE.campusRun
+      : { ...DEFAULT_APP_STATE.campusRun, ...(parsed.campusRun ?? {}) },
     activeLaundry: parsed.activeLaundry ?? null,
     activeWater: parsed.activeWater ?? null,
     endpoints: {
-      ...DEFAULT_APP_STATE.endpoints,
-      ...(parsed.endpoints ?? {}),
+      ...baseEndpoints,
+      proxyUrl: ep?.proxyUrl?.trim() || DEFAULT_APP_STATE.endpoints.proxyUrl,
+      dormRoom: stripLegacyDemo
+        ? DEFAULT_APP_STATE.endpoints.dormRoom
+        : ep?.dormRoom?.trim() || DEFAULT_APP_STATE.endpoints.dormRoom,
+      laundryRoomFid: stripLegacyDemo
+        ? DEFAULT_APP_STATE.endpoints.laundryRoomFid
+        : ep?.laundryRoomFid?.trim() || DEFAULT_APP_STATE.endpoints.laundryRoomFid,
       life798: {
         ...DEFAULT_APP_STATE.endpoints.life798,
-        ...(parsed.endpoints?.life798 ?? {}),
+        ...(ep?.life798 ?? {}),
       },
     },
   };

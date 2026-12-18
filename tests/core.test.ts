@@ -7,6 +7,7 @@ import {
   exportCoursesToICS,
   extractPickupCodes,
   getLabChecklist,
+  getSmartHomeSchedule,
   isLabCourse,
   parseCurlCommand,
 } from '../src/lib/pharmacy';
@@ -48,6 +49,7 @@ import {
 } from '../src/lib/defaults';
 import { compareSemver } from '../src/lib/ota';
 import proxyWorker from '../cloudflare-worker/worker.js';
+import netlifyProxy from '../netlify/functions/proxy.mjs';
 
 test('scoreToGradePoint matches USC 5.0 GPA formula', () => {
   assert.equal(scoreToGradePoint(59.9), 0);
@@ -493,4 +495,59 @@ test('Cloudflare Worker proxy enforces CORS, host allowlist, health check, and P
     { PROXY_KEY: 'my_key_99' }
   );
   assert.equal(authed.status, 200);
+});
+
+test('getSmartHomeSchedule advances from today to tomorrow after classes finish', () => {
+  const courses = DEMO_FIXTURE_STATE.courses;
+  // Monday morning (Week 15, Monday 09:00): Monday has sections 1-4 ending at 11:40 -> show Monday
+  const mondayMorning = new Date(2026, 11, 14, 9, 0);
+  const monRes = getSmartHomeSchedule(courses, 15, mondayMorning);
+  assert.equal(monRes.isTomorrow, false);
+  assert.equal(monRes.weekday, 1);
+  assert.equal(monRes.courses.length, 2);
+
+  // Monday afternoon (Week 15, Monday 12:00): after 11:40 -> show Tuesday schedule
+  const mondayNoon = new Date(2026, 11, 14, 12, 0);
+  const tueRes = getSmartHomeSchedule(courses, 15, mondayNoon);
+  assert.equal(tueRes.isTomorrow, true);
+  assert.equal(tueRes.weekday, 2);
+  assert.equal(tueRes.week, 15);
+  assert.equal(tueRes.courses.length, 2);
+
+  // Sunday late night (Week 15, Sunday 22:00): no Sunday class, after 21:00 -> Monday of Week 16
+  const sundayNight = new Date(2026, 11, 20, 22, 0);
+  const nextWeekRes = getSmartHomeSchedule(courses, 15, sundayNight);
+  assert.equal(nextWeekRes.isTomorrow, true);
+  assert.equal(nextWeekRes.weekday, 1);
+  assert.equal(nextWeekRes.week, 16);
+  assert.equal(nextWeekRes.courses.length, 2);
+});
+
+test('legacy cached demo data migrates cleanly and fills active proxyUrl', () => {
+  const legacyCached = {
+    ...DEMO_FIXTURE_STATE,
+    endpoints: {
+      ...DEMO_FIXTURE_STATE.endpoints,
+      proxyUrl: '',
+      life798: { ...DEMO_FIXTURE_STATE.endpoints.life798, token: '' },
+      laundryToken: '',
+    },
+  };
+  const migrated = importBackupJson(JSON.stringify(legacyCached));
+  assert.equal(migrated.courses.length, 0);
+  assert.equal(migrated.electricityKwh, 0);
+  assert.equal(migrated.endpoints.proxyUrl, DEFAULT_APP_STATE.endpoints.proxyUrl);
+});
+
+test('Netlify Function proxy handles health check, CORS, and host allowlist', async () => {
+  const health = await netlifyProxy(new Request('https://demo.netlify.app/api/proxy/health'));
+  assert.equal(health.status, 200);
+  const body = (await health.json()) as { ok: boolean; service: string };
+  assert.equal(body.ok, true);
+  assert.equal(body.service, 'usc-campus-proxy-netlify');
+
+  const blocked = await netlifyProxy(
+    new Request('https://demo.netlify.app/api/proxy?target=https://evil.example.com/')
+  );
+  assert.equal(blocked.status, 403);
 });

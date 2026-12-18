@@ -35,6 +35,8 @@ export function ScheduleTab({
   const [stuPass, setStuPass] = useState('');
   const [jwCaptcha, setJwCaptcha] = useState('');
   const [jwCaptchaSrc, setJwCaptchaSrc] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [captchaFailed, setCaptchaFailed] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
   const [form, setForm] = useState({
@@ -50,13 +52,24 @@ export function ScheduleTab({
   });
 
   const refreshJwCaptcha = useCallback(() => {
+    setCaptchaLoading(true);
+    setCaptchaFailed(false);
+    setJwCaptchaSrc('');
     void fetchJwzxCaptchaDataUrl(
       state.endpoints.jwzxBaseUrl,
       state.endpoints.proxyUrl,
       state.endpoints.proxyKey
-    ).then((src) => {
-      setJwCaptchaSrc(src);
-    });
+    )
+      .then((src) => {
+        setJwCaptchaSrc(src);
+        if (!src) setCaptchaFailed(true);
+      })
+      .catch(() => {
+        setCaptchaFailed(true);
+      })
+      .finally(() => {
+        setCaptchaLoading(false);
+      });
   }, [state.endpoints.jwzxBaseUrl, state.endpoints.proxyUrl, state.endpoints.proxyKey]);
 
   useEffect(() => {
@@ -493,19 +506,40 @@ export function ScheduleTab({
                   value={jwCaptcha}
                   onChange={(e) => setJwCaptcha(e.target.value)}
                 />
-                <img
-                  src={jwCaptchaSrc || undefined}
-                  alt="点击刷新"
-                  onClick={refreshJwCaptcha}
-                  style={{
-                    height: 38,
-                    minWidth: 80,
-                    borderRadius: 8,
-                    border: '1px solid #cbd5e1',
-                    cursor: 'pointer',
-                    background: '#f8fafc',
-                  }}
-                />
+                {captchaLoading ? (
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    style={{ height: 38, minWidth: 92 }}
+                    disabled
+                  >
+                    加载中...
+                  </button>
+                ) : captchaFailed || !jwCaptchaSrc ? (
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    style={{ height: 38, minWidth: 92, color: 'var(--danger)' }}
+                    onClick={refreshJwCaptcha}
+                  >
+                    加载失败·重试
+                  </button>
+                ) : (
+                  <img
+                    src={jwCaptchaSrc}
+                    alt="验证码"
+                    onClick={refreshJwCaptcha}
+                    onError={() => setCaptchaFailed(true)}
+                    style={{
+                      height: 38,
+                      minWidth: 92,
+                      borderRadius: 10,
+                      border: '1px solid rgba(60,60,67,0.12)',
+                      cursor: 'pointer',
+                      background: '#f8fafc',
+                    }}
+                  />
+                )}
               </div>
               <button
                 type="button"

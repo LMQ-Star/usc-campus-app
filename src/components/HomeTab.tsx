@@ -16,7 +16,7 @@ import {
   daysUntilExam,
   extractPickupCodes,
   getLabChecklist,
-  isCourseInWeek,
+  getSmartHomeSchedule,
   isLabCourse,
 } from '../lib/pharmacy';
 import {
@@ -44,11 +44,6 @@ interface HomeTabProps {
 
 const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
-function getTodayWeekday(): number {
-  const day = new Date().getDay();
-  return day === 0 ? 7 : day;
-}
-
 function formatMMSS(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mm = String(Math.floor(safe / 60)).padStart(2, '0');
@@ -63,7 +58,7 @@ export function HomeTab({
   onJumpToConfig,
   onJumpToJwzx,
 }: HomeTabProps) {
-  const [selectedWeekday, setSelectedWeekday] = useState<number>(getTodayWeekday);
+  const [forceTomorrow, setForceTomorrow] = useState<boolean | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [laundryMachines, setLaundryMachines] = useState<LaundryMachine[]>([]);
   const [smsDraft, setSmsDraft] = useState('');
@@ -128,9 +123,16 @@ export function HomeTab({
     }
   }, [state.activeLaundry, laundryRemainSec, onUpdateState, onToast]);
 
-  const dayCourses: Course[] = state.courses
-    .filter((c) => isCourseInWeek(c, state.currentWeek) && c.weekday === selectedWeekday)
-    .sort((a, b) => a.startSection - b.startSection);
+  const smartSchedule = getSmartHomeSchedule(
+    state.courses,
+    state.currentWeek,
+    new Date(nowMs),
+    forceTomorrow
+  );
+  const dayCourses: Course[] = smartSchedule.courses;
+  const displayWeekday = smartSchedule.weekday;
+  const displayWeek = smartSchedule.week;
+  const showingTomorrow = smartSchedule.isTomorrow;
 
   const labCoursesToday = dayCourses.filter((c) => isLabCourse(c.name));
   const pendingPickups = state.pickups.filter((p) => !p.picked);
@@ -390,7 +392,7 @@ export function HomeTab({
           <h1 className="hero-title">今日</h1>
           <div className="row" style={{ gap: 6, marginTop: 2 }}>
             <p className="hero-sub" style={{ margin: 0 }}>
-              第 {state.currentWeek} 周 · {WEEKDAY_NAMES[selectedWeekday - 1]}
+              第 {displayWeek} 周 · {WEEKDAY_NAMES[displayWeekday - 1]}
             </p>
             <button
               type="button"
@@ -418,7 +420,7 @@ export function HomeTab({
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
         <div className="metric-box" style={{ padding: '10px 12px' }}>
-          <div className="metric-label">今日课程</div>
+          <div className="metric-label">{showingTomorrow ? '明日课程' : '今日课程'}</div>
           <div className="metric-value" style={{ fontSize: 19, marginTop: 2 }}>
             {state.courses.length > 0 ? `${dayCourses.length} 节` : '--'}
           </div>
@@ -439,35 +441,28 @@ export function HomeTab({
         </div>
       </div>
 
-      {state.courses.length > 0 && (
-        <div className="chip-row">
-          {WEEKDAY_NAMES.map((name, idx) => {
-            const wd = idx + 1;
-            return (
-              <button
-                key={wd}
-                type="button"
-                className={`chip ${selectedWeekday === wd ? 'active' : ''}`}
-                onClick={() => setSelectedWeekday(wd)}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
             <BookOpen size={17} color="#007aff" />
-            {WEEKDAY_NAMES[selectedWeekday - 1]}课表（{dayCourses.length}）
+            {showingTomorrow ? '这是明天的课表' : '今日课表'}（{dayCourses.length}）
           </h2>
-          {labCoursesToday.length > 0 && (
-            <span className="badge badge-amber">
-              <FlaskConical size={12} /> 含实验
-            </span>
-          )}
+          <div className="row" style={{ gap: 6 }}>
+            {labCoursesToday.length > 0 && (
+              <span className="badge badge-amber">
+                <FlaskConical size={12} /> 含实验
+              </span>
+            )}
+            {state.courses.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={() => setForceTomorrow((prev) => !(prev ?? smartSchedule.isTomorrow))}
+              >
+                {showingTomorrow ? '看今天' : '看明天'}
+              </button>
+            )}
+          </div>
         </div>
 
         {state.courses.length === 0 ? (
@@ -489,7 +484,7 @@ export function HomeTab({
             </div>
           </div>
         ) : dayCourses.length === 0 ? (
-          <p className="muted" style={{ margin: 0 }}>今日无课</p>
+          <p className="muted" style={{ margin: 0 }}>{showingTomorrow ? '明天无课' : '今日无课'}</p>
         ) : (
           dayCourses.map((course) => {
             const startClock = SECTION_TIMES[course.startSection]?.start ?? '08:00';
