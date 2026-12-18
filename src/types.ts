@@ -104,6 +104,8 @@ export interface EndpointConfig {
   librarySeatUrl: string;
   librarySeatToken: string;
   wifiPortalUrl: string;
+  proxyUrl: string;
+  proxyKey: string;
   dormRoom: string;
 }
 

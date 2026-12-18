@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   Course,
   EmptyClassroom,
@@ -7,6 +8,112 @@ import type {
   LibraryAreaSeat,
   Life798Device,
 } from '../types';
+
+let jwzxProxyCookie = '';
+
+/** Rewrite target URL through the configured Cloudflare Worker proxy on web builds. */
+export function buildProxiedUrl(
+  targetUrl: string,
+  proxyUrl?: string,
+  proxyKey?: string
+): string {
+  const cleanProxy = proxyUrl?.trim().replace(/\/$/, '') ?? '';
+  if (!cleanProxy || Capacitor.isNativePlatform()) {
+    return targetUrl;
+  }
+  const cleanKey = proxyKey?.trim() ?? '';
+  const keyParam = cleanKey ? `&key=${encodeURIComponent(cleanKey)}` : '';
+  return `${cleanProxy}/?target=${encodeURIComponent(targetUrl)}${keyParam}`;
+}
+
+/** Merge Set-Cookie or X-Proxy-Set-Cookie strings into an outgoing Cookie header. */
+export function mergeCookieHeader(existing: string, setCookieRaw: string | null): string {
+  const map = new Map<string, string>();
+  const ingest = (raw: string) => {
+    for (const seg of raw.split(';')) {
+      const eq = seg.indexOf('=');
+      if (eq <= 0) continue;
+      const name = seg.slice(0, eq).trim();
+      const val = seg.slice(eq + 1).trim();
+      if (
+        !name ||
+        /^(path|domain|expires|max-age|httponly|secure|samesite|priority)$/i.test(name)
+      ) {
+        continue;
+      }
+      if (val) map.set(name, val);
+    }
+  };
+  if (existing) ingest(existing);
+  if (setCookieRaw) {
+    for (const entry of setCookieRaw.split(/,(?=\s*[^;=,\s]+=[^;,]*)/)) {
+      ingest(entry);
+    }
+  }
+  return Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+async function proxyFetch(
+  targetUrl: string,
+  init?: RequestInit,
+  proxyUrl?: string,
+  proxyKey?: string,
+  useJwzxCookie = false
+): Promise<Response> {
+  const cleanProxy = proxyUrl?.trim() ?? '';
+  if (!cleanProxy || Capacitor.isNativePlatform()) {
+    return fetch(targetUrl, init);
+  }
+  const headers = new Headers(init?.headers);
+  if (useJwzxCookie && jwzxProxyCookie) {
+    headers.set('X-Proxy-Cookie', jwzxProxyCookie);
+  }
+  if (proxyKey?.trim()) {
+    headers.set('X-Proxy-Key', proxyKey.trim());
+  }
+  const res = await fetch(buildProxiedUrl(targetUrl, cleanProxy), {
+    ...init,
+    headers,
+    credentials: 'omit',
+  });
+  if (useJwzxCookie) {
+    const setCookie = res.headers.get('X-Proxy-Set-Cookie');
+    if (setCookie) {
+      jwzxProxyCookie = mergeCookieHeader(jwzxProxyCookie, setCookie);
+    }
+  }
+  return res;
+}
+
+/** Test connectivity to the configured Cloudflare Worker proxy (`/health`). */
+export async function testProxyHealth(
+  proxyUrl: string,
+  proxyKey?: string
+): Promise<ServiceResult> {
+  const clean = proxyUrl.trim().replace(/\/$/, '');
+  if (!clean) {
+    return { ok: false, message: '请先填写网页端转发代理 URL' };
+  }
+  try {
+    const headers: Record<string, string> = {};
+    if (proxyKey?.trim()) {
+      headers['X-Proxy-Key'] = proxyKey.trim();
+    }
+    const res = await fetch(`${clean}/health`, { headers, cache: 'no-store' });
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    if (res.ok && json?.ok) {
+      return { ok: true, message: '转发代理连接正常，网页端可直接同步教务 / 水电 / 洗衣' };
+    }
+    return { ok: false, message: json?.error || `代理返回异常（HTTP ${res.status}）` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `无法连接代理：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
 
 export interface ServiceResult<T = unknown> {
   ok: boolean;
@@ -41,20 +148,31 @@ export function getJwzxCaptchaUrl(baseUrl: string, seed: number): string {
  * Fetch Qiangzhi captcha via `fetch` (CapacitorHttp on native) and convert to a DataURL
  * so `<img>` shares the exact same JSESSIONID cookie jar as `POST /jsxsd/xk/LoginToXk`.
  */
-export async function fetchJwzxCaptchaDataUrl(baseUrl: string): Promise<string> {
+export async function fetchJwzxCaptchaDataUrl(
+  baseUrl: string,
+  proxyUrl?: string,
+  proxyKey?: string
+): Promise<string> {
   const url = getJwzxCaptchaUrl(baseUrl, Math.random());
+  const fallback = buildProxiedUrl(url, proxyUrl, proxyKey);
   try {
-    const res = await fetch(url, { method: 'GET', credentials: 'include' });
-    if (!res.ok) return url;
+    const res = await proxyFetch(
+      url,
+      { method: 'GET', credentials: 'include' },
+      proxyUrl,
+      proxyKey,
+      true
+    );
+    if (!res.ok) return fallback;
     const blob = await res.blob();
     return await new Promise<string>((resolve) => {
       const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : url);
-      reader.onerror = () => resolve(url);
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : fallback);
+      reader.onerror = () => resolve(fallback);
       reader.readAsDataURL(blob);
     });
   } catch {
-    return url;
+    return fallback;
   }
 }
 
@@ -185,17 +303,23 @@ export async function syncJwzxSchedule(
   }
 
   try {
-    const loginRes = await fetch(`${base}/jsxsd/xk/LoginToXk`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        userAccount: username.trim(),
-        userPassword: '',
-        RANDOMCODE: captchaCode.trim(),
-        encoded: encodeQiangzhiCredentials(username.trim(), password),
-      }).toString(),
-    });
+    const loginRes = await proxyFetch(
+      `${base}/jsxsd/xk/LoginToXk`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          userAccount: username.trim(),
+          userPassword: '',
+          RANDOMCODE: captchaCode.trim(),
+          encoded: encodeQiangzhiCredentials(username.trim(), password),
+        }).toString(),
+      },
+      config.proxyUrl,
+      config.proxyKey,
+      true
+    );
     const loginHtml = await loginRes.text();
     if (!loginRes.ok) {
       return { ok: false, message: `教务系统返回状态 ${loginRes.status}` };
@@ -211,13 +335,25 @@ export async function syncJwzxSchedule(
     }
 
     const [kbRes, cjRes] = await Promise.all([
-      fetch(`${base}/jsxsd/xskb/xskb_list.do`, { method: 'GET', credentials: 'include' }),
-      fetch(`${base}/jsxsd/kscj/cjcx_list`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ kksj: '', kcxz: '', kcmc: '', xsfs: 'all' }).toString(),
-      }),
+      proxyFetch(
+        `${base}/jsxsd/xskb/xskb_list.do`,
+        { method: 'GET', credentials: 'include' },
+        config.proxyUrl,
+        config.proxyKey,
+        true
+      ),
+      proxyFetch(
+        `${base}/jsxsd/kscj/cjcx_list`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ kksj: '', kcxz: '', kcmc: '', xsfs: 'all' }).toString(),
+        },
+        config.proxyUrl,
+        config.proxyKey,
+        true
+      ),
     ]);
 
     const [kbHtml, cjHtml] = await Promise.all([kbRes.text(), cjRes.text()]);
@@ -282,8 +418,14 @@ function mapLife798Error(code: number, fallbackMsg: string): string {
 }
 
 /** Build live captcha image URL for Life798 SMS login. */
-export function getLife798CaptchaUrl(gateway: string, seed: number): string {
-  return `${life798Gateway(gateway)}/captcha/?s=${seed}&r=${Date.now()}`;
+export function getLife798CaptchaUrl(
+  gateway: string,
+  seed: number,
+  proxyUrl?: string,
+  proxyKey?: string
+): string {
+  const raw = `${life798Gateway(gateway)}/captcha/?s=${seed}&r=${Date.now()}`;
+  return buildProxiedUrl(raw, proxyUrl, proxyKey);
 }
 
 /** Request SMS verification code from Life798 (`POST /acc/login/code`). */
@@ -291,7 +433,9 @@ export async function sendLife798SmsCode(
   gateway: string,
   phone: string,
   captcha: string,
-  seed: number
+  seed: number,
+  proxyUrl?: string,
+  proxyKey?: string
 ): Promise<ServiceResult> {
   if (!/^1\d{10}$/.test(phone.trim())) {
     return { ok: false, message: '请输入正确的 11 位手机号' };
@@ -300,11 +444,16 @@ export async function sendLife798SmsCode(
     return { ok: false, message: '请输入图形验证码' };
   }
   try {
-    const res = await fetch(`${life798Gateway(gateway)}/acc/login/code`, {
-      method: 'POST',
-      headers: life798Headers(),
-      body: JSON.stringify({ s: seed, authCode: captcha.trim(), un: phone.trim() }),
-    });
+    const res = await proxyFetch(
+      `${life798Gateway(gateway)}/acc/login/code`,
+      {
+        method: 'POST',
+        headers: life798Headers(),
+        body: JSON.stringify({ s: seed, authCode: captcha.trim(), un: phone.trim() }),
+      },
+      proxyUrl,
+      proxyKey
+    );
     const json = (await res.json()) as { code?: number; msg?: string };
     if (json.code === 0) {
       return { ok: true, message: '短信验证码已发送，请注意查收' };
@@ -322,22 +471,29 @@ export async function sendLife798SmsCode(
 export async function loginLife798(
   gateway: string,
   phone: string,
-  smsCode: string
+  smsCode: string,
+  proxyUrl?: string,
+  proxyKey?: string
 ): Promise<ServiceResult<{ token: string; uid: string }>> {
   if (!/^1\d{10}$/.test(phone.trim()) || !smsCode.trim()) {
     return { ok: false, message: '请输入手机号和短信验证码' };
   }
   try {
-    const res = await fetch(`${life798Gateway(gateway)}/acc/login`, {
-      method: 'POST',
-      headers: life798Headers(),
-      body: JSON.stringify({
-        openCode: '',
-        un: phone.trim(),
-        authCode: smsCode.trim(),
-        cid: '',
-      }),
-    });
+    const res = await proxyFetch(
+      `${life798Gateway(gateway)}/acc/login`,
+      {
+        method: 'POST',
+        headers: life798Headers(),
+        body: JSON.stringify({
+          openCode: '',
+          un: phone.trim(),
+          authCode: smsCode.trim(),
+          cid: '',
+        }),
+      },
+      proxyUrl,
+      proxyKey
+    );
     const json = (await res.json()) as {
       code?: number;
       msg?: string;
@@ -371,10 +527,15 @@ export async function fetchLife798Devices(
     return { ok: false, needsConfig: true, message: '请先登录慧生活 798' };
   }
   try {
-    const res = await fetch(`${life798Gateway(config.life798.gateway)}/ui/app/master?`, {
-      method: 'GET',
-      headers: life798Headers(token),
-    });
+    const res = await proxyFetch(
+      `${life798Gateway(config.life798.gateway)}/ui/app/master?`,
+      {
+        method: 'GET',
+        headers: life798Headers(token),
+      },
+      config.proxyUrl,
+      config.proxyKey
+    );
     const json = (await res.json()) as {
       code?: number;
       msg?: string;
@@ -414,10 +575,15 @@ export async function fetchLife798Wallet(
     return { ok: false, needsConfig: true, message: '请先登录慧生活 798' };
   }
   try {
-    const res = await fetch(`${life798Gateway(config.life798.gateway)}/acc/wallet/owner`, {
-      method: 'GET',
-      headers: life798Headers(token),
-    });
+    const res = await proxyFetch(
+      `${life798Gateway(config.life798.gateway)}/acc/wallet/owner`,
+      {
+        method: 'GET',
+        headers: life798Headers(token),
+      },
+      config.proxyUrl,
+      config.proxyKey
+    );
     const json = (await res.json()) as {
       code?: number;
       msg?: string;
@@ -463,10 +629,15 @@ export async function toggleLife798Water(
       action === 'start'
         ? `${base}/dev/start?did=${did}&upgrade=true&ptype=91&rcp=false`
         : `${base}/dev/end?did=${did}&rcp=false`;
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: life798Headers(token),
-    });
+    const res = await proxyFetch(
+      endpoint,
+      {
+        method: 'GET',
+        headers: life798Headers(token),
+      },
+      config.proxyUrl,
+      config.proxyKey
+    );
     const json = (await res.json()) as { code?: number; msg?: string };
     if (json.code !== 0) {
       return {
@@ -504,7 +675,7 @@ export async function queryDormElectricity(
   }
 
   try {
-    const res = await fetch(url);
+    const res = await proxyFetch(url, undefined, config.proxyUrl, config.proxyKey);
     if (!res.ok) return { ok: false, message: `电费接口返回 ${res.status}` };
     const json = (await res.json()) as Partial<{ kwh: number; balance: number }>;
     return {
@@ -548,16 +719,26 @@ export function parseHyxsWashList(rawList: unknown): LaundryMachine[] {
 }
 
 /** Request SMS verification code from Huanyan Xinsheng (`POST /access/send-verifycode`). */
-export async function sendHyxsSmsCode(baseUrl: string, phone: string): Promise<ServiceResult> {
+export async function sendHyxsSmsCode(
+  baseUrl: string,
+  phone: string,
+  proxyUrl?: string,
+  proxyKey?: string
+): Promise<ServiceResult> {
   if (!/^1\d{10}$/.test(phone.trim())) {
     return { ok: false, message: '请输入正确的 11 位手机号' };
   }
   try {
-    const res = await fetch(`${hyxsBaseUrl(baseUrl)}/access/send-verifycode`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ phone: phone.trim() }).toString(),
-    });
+    const res = await proxyFetch(
+      `${hyxsBaseUrl(baseUrl)}/access/send-verifycode`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ phone: phone.trim() }).toString(),
+      },
+      proxyUrl,
+      proxyKey
+    );
     const json = (await res.json()) as { success?: boolean; msg?: string };
     return json.success
       ? { ok: true, message: '桓延新盛验证码已发送，请查收短信' }
@@ -574,21 +755,28 @@ export async function sendHyxsSmsCode(baseUrl: string, phone: string): Promise<S
 export async function loginHyxs(
   baseUrl: string,
   phone: string,
-  verifyCode: string
+  verifyCode: string,
+  proxyUrl?: string,
+  proxyKey?: string
 ): Promise<ServiceResult<{ token: string }>> {
   if (!/^1\d{10}$/.test(phone.trim()) || !verifyCode.trim()) {
     return { ok: false, message: '请输入手机号和短信验证码' };
   }
   try {
-    const res = await fetch(`${hyxsBaseUrl(baseUrl)}/access/get-token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        phone: phone.trim(),
-        verifyCode: verifyCode.trim(),
-        grant_type: 'mobileCode',
-      }).toString(),
-    });
+    const res = await proxyFetch(
+      `${hyxsBaseUrl(baseUrl)}/access/get-token`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          phone: phone.trim(),
+          verifyCode: verifyCode.trim(),
+          grant_type: 'mobileCode',
+        }).toString(),
+      },
+      proxyUrl,
+      proxyKey
+    );
     const json = (await res.json()) as {
       success?: boolean;
       msg?: string;
@@ -626,14 +814,19 @@ export async function queryLaundryStatus(
   }
 
   try {
-    const res = await fetch(`${base}/washroom/query-detail`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'X2-AccessToken': token,
+    const res = await proxyFetch(
+      `${base}/washroom/query-detail`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X2-AccessToken': token,
+        },
+        body: new URLSearchParams({ fid }).toString(),
       },
-      body: new URLSearchParams({ fid }).toString(),
-    });
+      config.proxyUrl,
+      config.proxyKey
+    );
     if (!res.ok) return { ok: false, message: `洗衣机接口返回 ${res.status}` };
     const json = (await res.json()) as {
       success?: boolean;
@@ -722,21 +915,27 @@ export async function queryEmptyClassrooms(
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   try {
-    const res = await fetch(`${base}/jsxsd/kbxx/jsjy_query2`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        typewhere: 'jszq',
-        xnxqh: '',
-        zc1: String(query.week),
-        zc2: String(query.week),
-        xq1: String(query.weekday),
-        xq2: String(query.weekday),
-        jc1: pad2(query.startSection),
-        jc2: pad2(query.endSection),
-      }).toString(),
-    });
+    const res = await proxyFetch(
+      `${base}/jsxsd/kbxx/jsjy_query2`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          typewhere: 'jszq',
+          xnxqh: '',
+          zc1: String(query.week),
+          zc2: String(query.week),
+          xq1: String(query.weekday),
+          xq2: String(query.weekday),
+          jc1: pad2(query.startSection),
+          jc2: pad2(query.endSection),
+        }).toString(),
+      },
+      config.proxyUrl,
+      config.proxyKey,
+      true
+    );
     const html = await res.text();
     if (!res.ok) return { ok: false, message: `教务系统返回状态 ${res.status}` };
     if (html.includes('LoginToXk') || html.includes('RANDOMCODE')) {
@@ -826,7 +1025,7 @@ export async function queryLibrarySeats(
   try {
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = token;
-    const res = await fetch(url, { headers });
+    const res = await proxyFetch(url, { headers }, config.proxyUrl, config.proxyKey);
     if (!res.ok) return { ok: false, message: `图书馆选座接口返回 ${res.status}` };
     const json = (await res.json()) as unknown;
     const seats = parseLibrarySeatList(json);
@@ -861,11 +1060,16 @@ export async function loginCampusWifi(
   }
 
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ user: username, pass: password }).toString(),
-    });
+    const res = await proxyFetch(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ user: username, pass: password }).toString(),
+      },
+      config.proxyUrl,
+      config.proxyKey
+    );
     return res.ok
       ? { ok: true, message: '校园网认证请求已发送' }
       : { ok: false, message: `认证返回状态 ${res.status}` };

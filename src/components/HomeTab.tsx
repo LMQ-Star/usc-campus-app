@@ -162,7 +162,9 @@ export function HomeTab({
       state.endpoints.life798.gateway,
       lifePhone,
       lifeCaptcha,
-      captchaSeed
+      captchaSeed,
+      state.endpoints.proxyUrl,
+      state.endpoints.proxyKey
     );
     setLifeBusy(false);
     if (!res.ok) setCaptchaSeed(Math.random());
@@ -171,7 +173,13 @@ export function HomeTab({
 
   async function handleLoginLife798() {
     setLifeBusy(true);
-    const res = await loginLife798(state.endpoints.life798.gateway, lifePhone, lifeSms);
+    const res = await loginLife798(
+      state.endpoints.life798.gateway,
+      lifePhone,
+      lifeSms,
+      state.endpoints.proxyUrl,
+      state.endpoints.proxyKey
+    );
     if (!res.ok || !res.data) {
       setLifeBusy(false);
       onToast(res.message);
@@ -254,14 +262,25 @@ export function HomeTab({
 
   async function handleSendHyxsSms() {
     setHyxsBusy(true);
-    const res = await sendHyxsSmsCode(state.endpoints.laundryUrl, hyxsPhone);
+    const res = await sendHyxsSmsCode(
+      state.endpoints.laundryUrl,
+      hyxsPhone,
+      state.endpoints.proxyUrl,
+      state.endpoints.proxyKey
+    );
     setHyxsBusy(false);
     onToast(res.message);
   }
 
   async function handleLoginHyxs() {
     setHyxsBusy(true);
-    const res = await loginHyxs(state.endpoints.laundryUrl, hyxsPhone, hyxsCode);
+    const res = await loginHyxs(
+      state.endpoints.laundryUrl,
+      hyxsPhone,
+      hyxsCode,
+      state.endpoints.proxyUrl,
+      state.endpoints.proxyKey
+    );
     if (!res.ok || !res.data) {
       setHyxsBusy(false);
       onToast(res.message);
@@ -356,7 +375,7 @@ export function HomeTab({
           </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
-          <span className="badge">红湘 · 求是园6栋</span>
+          <span className="badge">{state.endpoints.dormRoom.replace('红湘校区·', '红湘 · ') || '红湘 · 求是园6栋 605'}</span>
           {nextExam && (
             <span className="badge badge-amber">
               {nextExam.exam.courseName} 还有 {nextExam.days} 天
@@ -814,7 +833,12 @@ export function HomeTab({
                     onChange={(e) => setLifeCaptcha(e.target.value)}
                   />
                   <img
-                    src={getLife798CaptchaUrl(state.endpoints.life798.gateway, captchaSeed)}
+                    src={getLife798CaptchaUrl(
+                      state.endpoints.life798.gateway,
+                      captchaSeed,
+                      state.endpoints.proxyUrl,
+                      state.endpoints.proxyKey
+                    )}
                     alt="验证码"
                     onClick={() => setCaptchaSeed(Math.random())}
                     style={{

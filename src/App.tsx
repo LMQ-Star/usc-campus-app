@@ -105,6 +105,36 @@ export function App() {
     [vaultPassphrase]
   );
 
+  useEffect(() => {
+    if (locked || typeof window === 'undefined') return;
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (!rawHash || !rawHash.includes('proxy=')) return;
+    const params = new URLSearchParams(rawHash);
+    const proxy = params.get('proxy')?.trim().replace(/\/$/, '') ?? '';
+    const pkey = params.get('pkey')?.trim() ?? '';
+    if (!proxy) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(proxy);
+    } catch {
+      return;
+    }
+    const isSafe =
+      parsed.protocol === 'https:' ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(parsed.origin);
+    if (!isSafe) return;
+    handleUpdateState((prev) => ({
+      ...prev,
+      endpoints: {
+        ...prev.endpoints,
+        proxyUrl: proxy,
+        proxyKey: pkey || prev.endpoints.proxyKey,
+      },
+    }));
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    showToast('已自动配置网页端转发代理');
+  }, [locked, handleUpdateState, showToast]);
+
   const handleEnableVault = useCallback(
     async (passphrase: string) => {
       const clean = passphrase.trim();

@@ -29,9 +29,11 @@ import {
   sanitizeStateForPlainBackup,
 } from '../src/lib/vault';
 import {
+  buildProxiedUrl,
   encodeQiangzhiCredentials,
   getJwzxCaptchaUrl,
   getLife798CaptchaUrl,
+  mergeCookieHeader,
   parseHyxsWashList,
   parseLibrarySeatList,
   parseQiangzhiEmptyRoomsHtml,
@@ -40,6 +42,7 @@ import {
 } from '../src/lib/services';
 import { DEFAULT_APP_STATE, HONGXIANG_BUILDINGS, QIUSHI6_LAUNDRY_ROOMS } from '../src/lib/defaults';
 import { compareSemver } from '../src/lib/ota';
+import proxyWorker from '../cloudflare-worker/worker.js';
 
 test('scoreToGradePoint matches USC 5.0 GPA formula', () => {
   assert.equal(scoreToGradePoint(59.9), 0);
@@ -403,4 +406,79 @@ test('encrypted local storage lock and unlock guard raw reads', async () => {
       delete (globalThis as Record<string, unknown>).localStorage;
     }
   }
+});
+
+test('buildProxiedUrl, mergeCookieHeader, room 605 defaults, and proxyKey sanitization work', () => {
+  assert.equal(DEFAULT_APP_STATE.endpoints.dormRoom, '红湘校区·求是园6栋 605');
+  assert.equal(DEFAULT_APP_STATE.endpoints.laundryRoomFid, 'WASHROOMY3EFC8FQQDQAPVLS57ALLFBG');
+
+  const rawTarget = 'http://jwzx.usc.edu.cn:8924/jsxsd/verifycode.servlet';
+  assert.equal(buildProxiedUrl(rawTarget, ''), rawTarget);
+  assert.equal(
+    buildProxiedUrl(rawTarget, 'https://usc-campus-proxy.demo.workers.dev/'),
+    `https://usc-campus-proxy.demo.workers.dev/?target=${encodeURIComponent(rawTarget)}`
+  );
+  assert.equal(
+    buildProxiedUrl(rawTarget, 'https://usc-campus-proxy.demo.workers.dev', 'k+1'),
+    `https://usc-campus-proxy.demo.workers.dev/?target=${encodeURIComponent(rawTarget)}&key=k%2B1`
+  );
+
+  assert.equal(
+    mergeCookieHeader('SERVERID=s1; JSESSIONID=old', 'JSESSIONID=new123; Path=/jsxsd; HttpOnly'),
+    'SERVERID=s1; JSESSIONID=new123'
+  );
+  assert.equal(
+    mergeCookieHeader('', 'JSESSIONID=abc; route=r2'),
+    'JSESSIONID=abc; route=r2'
+  );
+
+  const populated = {
+    ...DEFAULT_APP_STATE,
+    endpoints: {
+      ...DEFAULT_APP_STATE.endpoints,
+      proxyUrl: 'https://usc-campus-proxy.demo.workers.dev',
+      proxyKey: 'super_secret_proxy_key',
+    },
+  };
+  const sanitized = sanitizeStateForPlainBackup(populated);
+  assert.equal(sanitized.endpoints.proxyUrl, 'https://usc-campus-proxy.demo.workers.dev');
+  assert.equal(sanitized.endpoints.proxyKey, '');
+});
+
+test('Cloudflare Worker proxy enforces CORS, host allowlist, health check, and PROXY_KEY', async () => {
+  const preflight = await proxyWorker.fetch(
+    new Request('https://proxy.example.com/?target=https://i.ilife798.com/api/v1/acc/login', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://lmq-star.github.io' },
+    }),
+    {}
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), 'https://lmq-star.github.io');
+  assert.ok(preflight.headers.get('Access-Control-Expose-Headers')?.includes('X-Proxy-Set-Cookie'));
+
+  const healthOk = await proxyWorker.fetch(new Request('https://proxy.example.com/health'), {});
+  assert.equal(healthOk.status, 200);
+  const healthBody = (await healthOk.json()) as { ok: boolean; service: string };
+  assert.equal(healthBody.ok, true);
+  assert.equal(healthBody.service, 'usc-campus-proxy');
+
+  const blocked = await proxyWorker.fetch(
+    new Request('https://proxy.example.com/?target=https://evil.example.com/steal'),
+    {}
+  );
+  assert.equal(blocked.status, 403);
+
+  const unauth = await proxyWorker.fetch(new Request('https://proxy.example.com/health'), {
+    PROXY_KEY: 'my_key_99',
+  });
+  assert.equal(unauth.status, 401);
+
+  const authed = await proxyWorker.fetch(
+    new Request('https://proxy.example.com/health', {
+      headers: { 'X-Proxy-Key': 'my_key_99' },
+    }),
+    { PROXY_KEY: 'my_key_99' }
+  );
+  assert.equal(authed.status, 200);
 });

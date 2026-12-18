@@ -42,10 +42,14 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
   });
 
   const refreshJwCaptcha = useCallback(() => {
-    void fetchJwzxCaptchaDataUrl(state.endpoints.jwzxBaseUrl).then((src) => {
+    void fetchJwzxCaptchaDataUrl(
+      state.endpoints.jwzxBaseUrl,
+      state.endpoints.proxyUrl,
+      state.endpoints.proxyKey
+    ).then((src) => {
       setJwCaptchaSrc(src);
     });
-  }, [state.endpoints.jwzxBaseUrl]);
+  }, [state.endpoints.jwzxBaseUrl, state.endpoints.proxyUrl, state.endpoints.proxyKey]);
 
   useEffect(() => {
     if (showSync) {

@@ -238,11 +238,13 @@ export const DEFAULT_APP_STATE: AppState = {
     electricityUrl: '',
     laundryUrl: 'https://app.fzairlines.com',
     laundryToken: '',
-    laundryRoomFid: 'WASHROOMY3EFC8FQQDQAPVLS57ALLFWK',
+    laundryRoomFid: 'WASHROOMY3EFC8FQQDQAPVLS57ALLFBG',
     librarySeatUrl: '',
     librarySeatToken: '',
     wifiPortalUrl: '',
-    dormRoom: '红湘校区·求是园6栋',
+    proxyUrl: '',
+    proxyKey: '',
+    dormRoom: '红湘校区·求是园6栋 605',
   },
 };
 

@@ -24,6 +24,7 @@ import {
   loginCampusWifi,
   queryEmptyClassrooms,
   queryLibrarySeats,
+  testProxyHealth,
 } from '../lib/services';
 import {
   exportBackupJson,
@@ -90,6 +91,31 @@ export function CampusTab({
   const [vaultPassInput, setVaultPassInput] = useState('');
   const [vaultBusy, setVaultBusy] = useState(false);
   const [backupPass, setBackupPass] = useState('');
+  const [proxyBusy, setProxyBusy] = useState(false);
+
+  async function handleTestProxy() {
+    setProxyBusy(true);
+    const res = await testProxyHealth(state.endpoints.proxyUrl, state.endpoints.proxyKey);
+    setProxyBusy(false);
+    onToast(res.message);
+  }
+
+  function handleCopyWebShareLink() {
+    const cleanProxy = state.endpoints.proxyUrl.trim().replace(/\/$/, '');
+    if (!cleanProxy) {
+      onToast('请先填写网页端转发代理 URL');
+      return;
+    }
+    const params = new URLSearchParams({ proxy: cleanProxy });
+    if (state.endpoints.proxyKey.trim()) {
+      params.set('pkey', state.endpoints.proxyKey.trim());
+    }
+    const link = `https://lmq-star.github.io/usc-campus-app/#${params.toString()}`;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(link).catch(() => {});
+    }
+    onToast('已复制网页端专属链接，微信发她点开即可自动配置代理');
+  }
 
   async function handleWifiLogin() {
     const res = await loginCampusWifi(state.endpoints, wifiUser, wifiPass);
@@ -580,6 +606,61 @@ export function CampusTab({
                   填入图书馆选座
                 </button>
               </div>
+            </div>
+            <label className="muted">网页端转发代理 URL（Cloudflare Worker，解决 Safari 跨域/HTTP 限制）</label>
+            <input
+              className="input"
+              placeholder="https://usc-campus-proxy.你的子域.workers.dev"
+              value={state.endpoints.proxyUrl}
+              onChange={(e) =>
+                onUpdateState((prev) => ({
+                  ...prev,
+                  endpoints: { ...prev.endpoints, proxyUrl: e.target.value },
+                }))
+              }
+            />
+            <div>
+              <input
+                className="input"
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  state.endpoints.proxyKey
+                    ? `已绑定密钥：${maskSecret(state.endpoints.proxyKey)}`
+                    : '可选代理访问密钥 X-Proxy-Key（Worker 配了 PROXY_KEY 再填）'
+                }
+                value={state.endpoints.proxyKey}
+                onChange={(e) =>
+                  onUpdateState((prev) => ({
+                    ...prev,
+                    endpoints: { ...prev.endpoints, proxyKey: e.target.value },
+                  }))
+                }
+              />
+              {state.endpoints.proxyKey && (
+                <span className="muted" style={{ fontSize: 11 }}>
+                  已加密保存：{maskSecret(state.endpoints.proxyKey)}
+                </span>
+              )}
+            </div>
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ flex: 1 }}
+                disabled={proxyBusy}
+                onClick={() => void handleTestProxy()}
+              >
+                {proxyBusy ? '检测中...' : '测试代理连通'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                style={{ flex: 1 }}
+                onClick={handleCopyWebShareLink}
+              >
+                复制网页专属链接
+              </button>
             </div>
             <label className="muted">宿舍楼栋/房间号</label>
             <input

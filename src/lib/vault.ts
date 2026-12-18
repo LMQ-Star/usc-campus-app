@@ -178,6 +178,7 @@ export function sanitizeStateForPlainBackup(state: AppState): AppState {
       ...state.endpoints,
       laundryToken: '',
       librarySeatToken: '',
+      proxyKey: '',
       life798: {
         ...state.endpoints.life798,
         token: '',
