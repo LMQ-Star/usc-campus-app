@@ -242,7 +242,7 @@ export const DEMO_FIXTURE_STATE: AppState = {
     librarySeatUrl: '',
     librarySeatToken: '',
     wifiPortalUrl: '',
-    proxyUrl: 'https://usc-campus-proxy.usc-lmq-2026.workers.dev',
+    proxyUrl: 'https://usc-peipei-2026.netlify.app/api/proxy',
     proxyKey: '',
     dormRoom: '红湘校区·求是园6栋 605',
   },

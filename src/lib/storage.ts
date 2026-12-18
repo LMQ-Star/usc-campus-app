@@ -120,7 +120,10 @@ function mergeDefaults(parsed: Partial<AppState>): AppState {
     activeWater: parsed.activeWater ?? null,
     endpoints: {
       ...baseEndpoints,
-      proxyUrl: ep?.proxyUrl?.trim() || DEFAULT_APP_STATE.endpoints.proxyUrl,
+      proxyUrl:
+        !ep?.proxyUrl?.trim() || ep.proxyUrl.includes('.workers.dev')
+          ? DEFAULT_APP_STATE.endpoints.proxyUrl
+          : ep.proxyUrl.trim(),
       dormRoom: stripLegacyDemo
         ? DEFAULT_APP_STATE.endpoints.dormRoom
         : ep?.dormRoom?.trim() || DEFAULT_APP_STATE.endpoints.dormRoom,
