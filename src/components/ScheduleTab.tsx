@@ -171,6 +171,7 @@ export function ScheduleTab({
                 startWeek: Number(form.startWeek),
                 endWeek: Number(form.endWeek),
                 weekType: form.weekType,
+                weeks: undefined,
               }
             : c
         ),
@@ -325,8 +326,11 @@ export function ScheduleTab({
             <p className="muted">教师：{selectedCourse.teacher}</p>
             <p className="muted">
               时间：周{WEEKDAYS[selectedCourse.weekday - 1]} 第{selectedCourse.startSection}-
-              {selectedCourse.startSection + selectedCourse.span - 1}节 · 第{selectedCourse.startWeek}-
-              {selectedCourse.endWeek}周
+              {selectedCourse.startSection + selectedCourse.span - 1}节 · 第
+              {selectedCourse.weeks && selectedCourse.weeks.length > 0
+                ? selectedCourse.weeks.join(',')
+                : `${selectedCourse.startWeek}-${selectedCourse.endWeek}`}
+              周
             </p>
             <div className="row" style={{ marginTop: 14 }}>
               <button

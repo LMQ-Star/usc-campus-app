@@ -227,23 +227,102 @@ export async function fetchJwzxCaptchaDataUrl(
   }
 }
 
+/** Parse Qiangzhi week expressions like "1-16(周)[01-02节]", "4,8,12(周)", or "1-15(单周)". */
+export function parseQiangzhiWeeks(weekRaw: string): {
+  weeks: number[];
+  startWeek: number;
+  endWeek: number;
+  weekType: Course['weekType'];
+} {
+  const clean = weekRaw
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/[(（【]\s*\d{1,2}(?:\s*[-,、]\s*\d{1,2})*\s*节\s*[)）】]/g, '')
+    .trim();
+  const hasOdd = clean.includes('单');
+  const hasEven = clean.includes('双');
+  const weekType: Course['weekType'] =
+    hasOdd && !hasEven ? 'odd' : hasEven && !hasOdd ? 'even' : 'all';
+
+  const set = new Set<number>();
+  const tokenRegex = /(\d+)(?:\s*[-~～]\s*(\d+))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(clean)) !== null) {
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : start;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end > 30 || start > end) {
+      continue;
+    }
+    for (let w = start; w <= end; w++) {
+      if (weekType === 'odd' && w % 2 === 0) continue;
+      if (weekType === 'even' && w % 2 === 1) continue;
+      set.add(w);
+    }
+  }
+
+  const weeks = Array.from(set).sort((a, b) => a - b);
+  return {
+    weeks,
+    startWeek: weeks[0] ?? 1,
+    endWeek: weeks[weeks.length - 1] ?? 16,
+    weekType,
+  };
+}
+
+function parseQiangzhiWeekdayHeader(text: string): number | null {
+  const clean = text.replace(/\s+/g, '');
+  if (!clean || clean.includes('节次') || clean.includes('时间') || clean.includes('备注')) {
+    return null;
+  }
+  if (/(?:星期日|星期天|周日|周天|^日$|^7$)/.test(clean)) return 7;
+  if (/(?:星期一|周一|^一$|^1$)/.test(clean)) return 1;
+  if (/(?:星期二|周二|^二$|^2$)/.test(clean)) return 2;
+  if (/(?:星期三|周三|^三$|^3$)/.test(clean)) return 3;
+  if (/(?:星期四|周四|^四$|^4$)/.test(clean)) return 4;
+  if (/(?:星期五|周五|^五$|^5$)/.test(clean)) return 5;
+  if (/(?:星期六|周六|^六$|^6$)/.test(clean)) return 6;
+  return null;
+}
+
 /** Parse Qiangzhi `/jsxsd/xskb/xskb_list.do` `#kbtable` HTML into `Course[]`. */
 export function parseQiangzhiScheduleHtml(html: string): Course[] {
   const tableMatch = html.match(/<table[^>]*id=["']kbtable["'][^>]*>([\s\S]*?)<\/table>/i);
   const scope = tableMatch ? tableMatch[1] : html;
-  const rows = [...scope.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)]
-    .map((m) => m[1])
-    .filter((row) => /<td[\s>]/i.test(row));
+  const allRows = [...scope.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)].map((m) => m[1]);
 
+  let weekdayMap = [1, 2, 3, 4, 5, 6, 7];
+  for (const rowHtml of allRows) {
+    const headerCells = [...rowHtml.matchAll(/<(?:th|td)[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)].map(
+      (m) => parseQiangzhiWeekdayHeader(stripHtmlTags(m[1]))
+    );
+    const detected = headerCells.filter((w): w is number => w !== null);
+    if (detected.length === 7) {
+      weekdayMap = detected;
+      break;
+    }
+  }
+
+  const rows = allRows.filter((row) => /<td[\s>]/i.test(row));
   const courses: Course[] = [];
   let seq = 0;
+  let dataRowIdx = 0;
 
-  rows.forEach((rowHtml, rowIdx) => {
+  for (const rowHtml of rows) {
     const cells = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]);
-    cells.slice(0, 7).forEach((cellHtml, dayIdx) => {
-      const divMatch = cellHtml.match(/<div[^>]*class=["'][^"']*kbcontent[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
-      const cellContent = divMatch ? divMatch[1] : cellHtml;
+    if (cells.length < 7) continue;
+    const rowLead = stripHtmlTags(rowHtml).slice(0, 12);
+    if (rowLead.includes('备注') || /<td[^>]*colspan=/i.test(rowHtml)) continue;
+
+    const currentRowIdx = dataRowIdx++;
+    const dayCells = cells.length >= 8 ? cells.slice(1, 8) : cells.slice(0, 7);
+
+    dayCells.forEach((cellHtml, dayIdx) => {
+      const kbMatches = [
+        ...cellHtml.matchAll(/<div[^>]*class=["'][^"']*\bkbcontent\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi),
+      ];
+      const cellContent =
+        kbMatches.length > 0 ? kbMatches.map((m) => m[1]).join('\n-----\n') : cellHtml;
       const blocks = cellContent.split(/-{5,}/);
+      const weekday = weekdayMap[dayIdx] ?? dayIdx + 1;
 
       for (const block of blocks) {
         const plain = stripHtmlTags(block);
@@ -256,36 +335,46 @@ export function parseQiangzhiScheduleHtml(html: string): Course[] {
         const name = lines[0];
         if (!name || name === '&nbsp;') continue;
 
-        const teacherMatch = block.match(/title=["']老师["'][^>]*>([\s\S]*?)<\/font>/i);
-        const weekMatch = block.match(/title=["']周次\(节次\)["'][^>]*>([\s\S]*?)<\/font>/i);
-        const roomMatch = block.match(/title=["']教室["'][^>]*>([\s\S]*?)<\/font>/i);
+        const teacherMatch = block.match(/title\s*=\s*["'](?:老师|教师)["'][^>]*>([\s\S]*?)<\/font>/i);
+        const weekMatch = block.match(
+          /title\s*=\s*["'](?:周次\(节次\)|周次|上课周次)["'][^>]*>([\s\S]*?)<\/font>/i
+        );
+        const roomMatch = block.match(/title\s*=\s*["'](?:教室|上课地点)["'][^>]*>([\s\S]*?)<\/font>/i);
 
-        const weekRaw = weekMatch ? stripHtmlTags(weekMatch[1]) : '1-16(周)';
-        const nums = weekRaw.match(/(\d+)(?:\s*[-~]\s*(\d+))?/);
-        const startWeek = nums ? Number(nums[1]) : 1;
-        const endWeek = nums && nums[2] ? Number(nums[2]) : startWeek;
-        const weekType = weekRaw.includes('单') ? 'odd' : weekRaw.includes('双') ? 'even' : 'all';
+        const fallbackWeekLine = lines.find((l) => /\d+.*周/.test(l)) ?? '';
+        const weekRaw = weekMatch ? stripHtmlTags(weekMatch[1]) : fallbackWeekLine || '1-16(周)';
+        const { weeks, startWeek, endWeek, weekType } = parseQiangzhiWeeks(weekRaw);
 
-        const secMatch = weekRaw.match(/\[(\d{1,2})(?:-(\d{1,2}))?节\]/);
-        const startSection = secMatch ? Number(secMatch[1]) : Math.min(9, rowIdx * 2 + 1);
-        const span = secMatch && secMatch[2] ? Math.max(1, Number(secMatch[2]) - startSection + 1) : 2;
+        const secRawMatch = weekRaw.match(/[\[【(（]([0-9\-]+)\s*节[\]】)）]/);
+        const secNums = secRawMatch
+          ? [...secRawMatch[1].matchAll(/\d+/g)]
+              .map((m) => Number(m[0]))
+              .filter((n) => n >= 1 && n <= 12)
+          : [];
+        const startSection =
+          secNums.length > 0 ? secNums[0] : Math.min(9, currentRowIdx * 2 + 1);
+        const span =
+          secNums.length > 0
+            ? Math.max(1, secNums[secNums.length - 1] - startSection + 1)
+            : 2;
 
         courses.push({
           id: `jw-${++seq}`,
           name,
           teacher: teacherMatch ? stripHtmlTags(teacherMatch[1]) : '待定',
           location: roomMatch ? stripHtmlTags(roomMatch[1]) : '待定',
-          weekday: dayIdx + 1,
+          weekday,
           startSection,
           span,
           startWeek,
           endWeek,
           weekType,
+          weeks: weeks.length > 0 ? weeks : undefined,
           color: COURSE_PALETTE[(seq - 1) % COURSE_PALETTE.length],
         });
       }
     });
-  });
+  }
 
   return courses;
 }
@@ -567,14 +656,14 @@ function mapLife798Error(code: number, fallbackMsg: string): string {
   }
 }
 
-/** Build live captcha image URL for Life798 SMS login. */
+/** Build live captcha image URL for Life798 SMS login (stable per seed; never reloads on typing). */
 export function getLife798CaptchaUrl(
   gateway: string,
   seed: number,
   proxyUrl?: string,
   proxyKey?: string
 ): string {
-  const raw = `${life798Gateway(gateway)}/captcha/?s=${seed}&r=${Date.now()}`;
+  const raw = `${life798Gateway(gateway)}/captcha/?s=${seed}&r=${seed}`;
   return buildProxiedUrl(raw, proxyUrl, proxyKey);
 }
 

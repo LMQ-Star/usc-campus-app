@@ -12,6 +12,7 @@ import {
   getLabChecklist,
   getNextUpcomingClass,
   getSmartHomeSchedule,
+  isCourseInWeek,
   isLabCourse,
   parseCurlCommand,
   parseDeadlineMs,
@@ -50,6 +51,7 @@ import {
   parseQiangzhiExamsHtml,
   parseQiangzhiGradesHtml,
   parseQiangzhiScheduleHtml,
+  parseQiangzhiWeeks,
 } from '../src/lib/services';
 import {
   DEFAULT_APP_STATE,
@@ -729,4 +731,79 @@ test('Netlify and Cloudflare proxies allow *.chaoxing.com and forward X-Proxy-Se
   );
   assert.equal(cfRes.status, 200);
   assert.equal(mockFetch.mock.callCount(), 2);
+});
+
+test('Qiangzhi parser handles Sunday-first header, kbcontent1 vs kbcontent, comma weeks, and 4-section labs', () => {
+  const realQiangzhiHtml = `
+    <table id="kbtable">
+      <tr>
+        <th>&nbsp;</th><th>星期日</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th><th>星期六</th>
+      </tr>
+      <tr>
+        <th>第一大节<br/>08:00-09:40</th>
+        <td>&nbsp;</td>
+        <td>
+          <div class="kbcontent1">无机化学<br/></div>
+          <div class="kbcontent" style="display:none;">
+            无机化学<br/><font title="老师">王明远</font><br/><font title="周次(节次)">1-16(周)[01-02节]</font><br/><font title="教室">红湘1教203</font>
+          </div>
+        </td>
+        <td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>
+        <td>
+          <div class="kbcontent1">形势与政策<br/></div>
+          <div class="kbcontent" style="display:none;">
+            形势与政策<br/><font title="老师">张老师</font><br/><font title="周次(节次)">4,6(周)[01-02节]</font><br/><font title="教室">红湘2教101</font>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th>第三大节<br/>14:00-17:40</th>
+        <td>&nbsp;</td><td>&nbsp;</td>
+        <td>
+          <div class="kbcontent1">有机化学实验<br/></div>
+          <div class="kbcontent" style="display:none;">
+            有机化学实验<br/><font title="老师">李老师</font><br/><font title="周次(节次)">2-16(双周)[05-06-07-08节]</font><br/><font title="教室">药学实验中心302</font>
+          </div>
+        </td>
+        <td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td>
+      </tr>
+      <tr><th>备注</th><td colspan="7">全校公共选修</td></tr>
+    </table>`;
+
+  const parsed = parseQiangzhiScheduleHtml(realQiangzhiHtml);
+  assert.equal(parsed.length, 3);
+
+  const chem = parsed.find((c) => c.name === '无机化学')!;
+  assert.equal(chem.weekday, 1); // Monday, NOT shifted to Tuesday!
+  assert.equal(chem.startSection, 1);
+  assert.equal(chem.span, 2);
+
+  const politics = parsed.find((c) => c.name === '形势与政策')!;
+  assert.equal(politics.weekday, 6); // Saturday, NOT shifted to Sunday!
+  assert.deepEqual(politics.weeks, [4, 6]);
+  assert.equal(isCourseInWeek(politics, 4), true);
+  assert.equal(isCourseInWeek(politics, 5), false);
+  assert.equal(isCourseInWeek(politics, 15), false); // Past Saturday course hidden in Week 15!
+
+  const lab = parsed.find((c) => c.name === '有机化学实验')!;
+  assert.equal(lab.weekday, 2);
+  assert.equal(lab.weekType, 'even');
+  assert.equal(lab.startSection, 5);
+  assert.equal(lab.span, 4);
+
+  const weekMeta = parseQiangzhiWeeks('1-3,6,8-9(周)[03-04节]');
+  assert.deepEqual(weekMeta.weeks, [1, 2, 3, 6, 8, 9]);
+
+  // Verify non-contiguous ICS emits exact individual events without spurious continuous weeks
+  const ics = exportCoursesToICS([politics], '2026-09-07');
+  assert.ok(ics.includes(`UID:usc-${politics.id}-w4@qiushi6.cn`));
+  assert.ok(ics.includes(`UID:usc-${politics.id}-w6@qiushi6.cn`));
+  assert.ok(!ics.includes('-w5@'));
+});
+
+test('getLife798CaptchaUrl stays deterministic across re-renders for the same seed', () => {
+  const url1 = getLife798CaptchaUrl('https://i.ilife798.com/api/v1', 0.12345);
+  const url2 = getLife798CaptchaUrl('https://i.ilife798.com/api/v1', 0.12345);
+  assert.equal(url1, url2);
+  assert.equal(url1, 'https://i.ilife798.com/api/v1/captcha/?s=0.12345&r=0.12345');
 });

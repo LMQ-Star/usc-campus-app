@@ -706,7 +706,10 @@ export function HomeTab({
                   type="button"
                   className="btn btn-soft btn-sm"
                   style={{ padding: '2px 7px', fontSize: 11 }}
-                  onClick={() => setShowLifeModal(true)}
+                  onClick={() => {
+                    setCaptchaSeed(Math.random());
+                    setShowLifeModal(true);
+                  }}
                 >
                   {state.endpoints.life798.token ? '切换' : '登录'}
                 </button>
@@ -730,14 +733,17 @@ export function HomeTab({
                   {waterRunning ? `停水 ${formatMMSS(waterElapsedSec)}` : '接水 / 洗澡'}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  style={{ width: '100%' }}
-                  onClick={() => setShowLifeModal(true)}
-                >
-                  登录慧生活 798
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      setCaptchaSeed(Math.random());
+                      setShowLifeModal(true);
+                    }}
+                  >
+                    登录慧生活 798
+                  </button>
               )}
             </div>
           </div>
@@ -1052,6 +1058,7 @@ export function HomeTab({
                       state.endpoints.proxyKey
                     )}
                     alt="验证码"
+                    title="点击刷新验证码"
                     onClick={() => setCaptchaSeed(Math.random())}
                     style={{
                       height: 38,

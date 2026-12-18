@@ -11,6 +11,7 @@ export interface Course {
   startWeek: number;
   endWeek: number;
   weekType: WeekType;
+  weeks?: number[];
   color: string;
 }
 

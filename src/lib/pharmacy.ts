@@ -95,6 +95,9 @@ export function getSmartHomeSchedule(
 
 /** Check whether a course occurs on the given teaching week. */
 export function isCourseInWeek(course: Course, week: number): boolean {
+  if (Array.isArray(course.weeks) && course.weeks.length > 0) {
+    return course.weeks.includes(week);
+  }
   if (week < course.startWeek || week > course.endWeek) return false;
   if (course.weekType === 'odd') return week % 2 === 1;
   if (course.weekType === 'even') return week % 2 === 0;
@@ -427,39 +430,78 @@ export function exportCoursesToICS(courses: Course[], semesterStartDate: string)
     const endIdx = Math.min(10, course.startSection + Math.max(1, course.span) - 1);
     const endClock = SECTION_TIMES[endIdx]?.end ?? '09:40';
 
-    let firstWeek = course.startWeek;
-    if (course.weekType === 'odd' && firstWeek % 2 === 0) firstWeek += 1;
-    if (course.weekType === 'even' && firstWeek % 2 === 1) firstWeek += 1;
-    if (firstWeek > course.endWeek) continue;
-
-    const firstDate = new Date(baseMonday);
-    firstDate.setDate(baseMonday.getDate() + (firstWeek - 1) * 7 + (course.weekday - 1));
-
-    const interval = course.weekType === 'all' ? 1 : 2;
-    const count = Math.floor((course.endWeek - firstWeek) / interval) + 1;
-
     const checklist = getLabChecklist(course.name);
-    const descParts = [`任课教师: ${course.teacher}`, `第${course.startWeek}-${course.endWeek}周`];
+    const weekLabel =
+      Array.isArray(course.weeks) && course.weeks.length > 0
+        ? `第${course.weeks.join(',')}周`
+        : `第${course.startWeek}-${course.endWeek}周`;
+    const descParts = [`任课教师: ${course.teacher}`, weekLabel];
     if (checklist.length > 0) {
       descParts.push(`实验准备: ${checklist.join('、')}`);
     }
+    const alarmDesc =
+      checklist.length > 0
+        ? `实验课提醒: 请带${checklist.slice(0, 3).join('、')}`
+        : `即将上课: ${course.name} @ ${course.location}`;
 
-    lines.push(
-      'BEGIN:VEVENT',
-      `UID:usc-${course.id}@qiushi6.cn`,
-      `SUMMARY:${escapeIcsText(course.name)}`,
-      `LOCATION:${escapeIcsText(course.location)}`,
-      `DESCRIPTION:${escapeIcsText(descParts.join(' | '))}`,
-      `DTSTART;TZID=Asia/Shanghai:${formatIcsDate(firstDate, startClock)}`,
-      `DTEND;TZID=Asia/Shanghai:${formatIcsDate(firstDate, endClock)}`,
-      `RRULE:FREQ=WEEKLY;INTERVAL=${interval};COUNT=${count}`,
-      'BEGIN:VALARM',
-      'TRIGGER:-PT30M',
-      'ACTION:DISPLAY',
-      `DESCRIPTION:${escapeIcsText(checklist.length > 0 ? `实验课提醒: 请带${checklist.slice(0, 3).join('、')}` : `即将上课: ${course.name} @ ${course.location}`)}`,
-      'END:VALARM',
-      'END:VEVENT'
-    );
+    const interval = course.weekType === 'all' ? 1 : 2;
+    let firstWeek = course.startWeek;
+    if (course.weekType === 'odd' && firstWeek % 2 === 0) firstWeek += 1;
+    if (course.weekType === 'even' && firstWeek % 2 === 1) firstWeek += 1;
+
+    const expectedContinuous: number[] = [];
+    for (let w = firstWeek; w <= course.endWeek; w += interval) {
+      expectedContinuous.push(w);
+    }
+    const explicitWeeks =
+      Array.isArray(course.weeks) && course.weeks.length > 0 ? course.weeks : null;
+    const isContinuousMatch =
+      !explicitWeeks ||
+      (explicitWeeks.length === expectedContinuous.length &&
+        explicitWeeks.every((w, idx) => w === expectedContinuous[idx]));
+
+    if (isContinuousMatch) {
+      if (firstWeek > course.endWeek) continue;
+      const firstDate = new Date(baseMonday);
+      firstDate.setDate(baseMonday.getDate() + (firstWeek - 1) * 7 + (course.weekday - 1));
+      const count = Math.floor((course.endWeek - firstWeek) / interval) + 1;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:usc-${course.id}@qiushi6.cn`,
+        `SUMMARY:${escapeIcsText(course.name)}`,
+        `LOCATION:${escapeIcsText(course.location)}`,
+        `DESCRIPTION:${escapeIcsText(descParts.join(' | '))}`,
+        `DTSTART;TZID=Asia/Shanghai:${formatIcsDate(firstDate, startClock)}`,
+        `DTEND;TZID=Asia/Shanghai:${formatIcsDate(firstDate, endClock)}`,
+        `RRULE:FREQ=WEEKLY;INTERVAL=${interval};COUNT=${count}`,
+        'BEGIN:VALARM',
+        'TRIGGER:-PT30M',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:${escapeIcsText(alarmDesc)}`,
+        'END:VALARM',
+        'END:VEVENT'
+      );
+    } else if (explicitWeeks) {
+      for (const w of explicitWeeks) {
+        const eventDate = new Date(baseMonday);
+        eventDate.setDate(baseMonday.getDate() + (w - 1) * 7 + (course.weekday - 1));
+        lines.push(
+          'BEGIN:VEVENT',
+          `UID:usc-${course.id}-w${w}@qiushi6.cn`,
+          `SUMMARY:${escapeIcsText(course.name)}`,
+          `LOCATION:${escapeIcsText(course.location)}`,
+          `DESCRIPTION:${escapeIcsText(descParts.join(' | '))}`,
+          `DTSTART;TZID=Asia/Shanghai:${formatIcsDate(eventDate, startClock)}`,
+          `DTEND;TZID=Asia/Shanghai:${formatIcsDate(eventDate, endClock)}`,
+          'BEGIN:VALARM',
+          'TRIGGER:-PT30M',
+          'ACTION:DISPLAY',
+          `DESCRIPTION:${escapeIcsText(alarmDesc)}`,
+          'END:VALARM',
+          'END:VEVENT'
+        );
+      }
+    }
   }
 
   lines.push('END:VCALENDAR');
