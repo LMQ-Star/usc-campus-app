@@ -68,12 +68,20 @@ fs.writeFileSync(
 );
 
 const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'usc-gh-pages-'));
+const explicitProxy = (
+  process.env.GIT_PROXY ||
+  process.env.HTTPS_PROXY ||
+  process.env.https_proxy ||
+  process.env.HTTP_PROXY ||
+  process.env.http_proxy ||
+  ''
+).trim();
 const gitEnv = {
   ...process.env,
-  HTTP_PROXY: '',
-  HTTPS_PROXY: '',
-  http_proxy: '',
-  https_proxy: '',
+  HTTP_PROXY: explicitProxy,
+  HTTPS_PROXY: explicitProxy,
+  http_proxy: explicitProxy,
+  https_proxy: explicitProxy,
 };
 
 try {
@@ -91,9 +99,9 @@ try {
   runGit(['commit', '-m', `deploy: OTA + PWA v${version}`]);
   runGit([
     '-c',
-    'http.proxy=',
+    `http.proxy=${explicitProxy}`,
     '-c',
-    'https.proxy=',
+    `https.proxy=${explicitProxy}`,
     'push',
     '--force',
     repoUrl,
