@@ -1,0 +1,17 @@
+{
+  "name": "南华小助手 · 求是园6栋",
+  "short_name": "南华小助手",
+  "description": "南华大学红湘校区求是园6栋药学一站式生活学习助手",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f7f6",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

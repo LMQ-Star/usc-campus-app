@@ -1,0 +1,268 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { calculateGPA, scoreToGradePoint } from '../src/lib/gpa';
+import {
+  calculateCurrentWeek,
+  daysUntilExam,
+  exportCoursesToICS,
+  extractPickupCodes,
+  getLabChecklist,
+  isLabCourse,
+  parseCurlCommand,
+} from '../src/lib/pharmacy';
+import { exportBackupJson, importBackupJson } from '../src/lib/storage';
+import {
+  encodeQiangzhiCredentials,
+  getJwzxCaptchaUrl,
+  getLife798CaptchaUrl,
+  parseHyxsWashList,
+  parseLibrarySeatList,
+  parseQiangzhiEmptyRoomsHtml,
+  parseQiangzhiGradesHtml,
+  parseQiangzhiScheduleHtml,
+} from '../src/lib/services';
+import { DEFAULT_APP_STATE, HONGXIANG_BUILDINGS, QIUSHI6_LAUNDRY_ROOMS } from '../src/lib/defaults';
+import { compareSemver } from '../src/lib/ota';
+
+test('scoreToGradePoint matches USC 5.0 GPA formula', () => {
+  assert.equal(scoreToGradePoint(59.9), 0);
+  assert.equal(scoreToGradePoint(60), 1.0);
+  assert.equal(scoreToGradePoint(88), 3.8);
+  assert.equal(scoreToGradePoint(95), 4.5);
+  assert.equal(scoreToGradePoint(105), 5.0);
+});
+
+test('calculateGPA reproduces official USC-Wiki example accurately', () => {
+  const result = calculateGPA(DEFAULT_APP_STATE.grades);
+  assert.equal(result.totalCredits, 20);
+  assert.equal(result.weightedSum, 76.05);
+  assert.equal(result.gpa, 3.8025);
+});
+
+test('calculateGPA handles failing and zero-credit edge cases', () => {
+  const result = calculateGPA([
+    { id: '1', name: '无机化学', credit: 4, score: 55, term: '1' },
+    { id: '2', name: '大学英语', credit: 3, score: 80, term: '1' },
+    { id: '3', name: '无效学分', credit: 0, score: 100, term: '1' },
+  ]);
+  // (4*0 + 3*3.0) / 7 = 9 / 7 = 1.2857
+  assert.equal(result.totalCredits, 7);
+  assert.equal(result.weightedSum, 9);
+  assert.equal(result.gpa, 1.2857);
+});
+
+test('isLabCourse and getLabChecklist identify Pharmacy lab courses', () => {
+  assert.equal(isLabCourse('无机化学实验'), true);
+  assert.equal(isLabCourse('人体解剖生理学'), true);
+  assert.equal(isLabCourse('制剂工程实训'), true);
+  assert.equal(isLabCourse('高等数学A1'), false);
+
+  const checklist = getLabChecklist('无机化学实验');
+  assert.ok(checklist.includes('白大褂'));
+  assert.ok(checklist.includes('实验预习报告'));
+  assert.deepEqual(getLabChecklist('大学英语B1'), []);
+});
+
+test('extractPickupCodes parses Cainiao, JD, and SF campus SMS texts', () => {
+  const sms = [
+    '【菜鸟驿站】凭取件码 12-3-4567 到红湘菜鸟驿站领取包裹',
+    '【京东快递】您的包裹已到红湘快递超市，取件码 A-12-345',
+    '【顺丰速运】请凭取件码 884821 前往求是园顺丰点取件',
+  ].join('\n');
+
+  const parsed = extractPickupCodes(sms);
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(
+    parsed.map((p) => ({ carrier: p.carrier, code: p.code })),
+    [
+      { carrier: '菜鸟驿站', code: '12-3-4567' },
+      { carrier: '京东', code: 'A-12-345' },
+      { carrier: '顺丰', code: '884821' },
+    ]
+  );
+});
+
+test('exportCoursesToICS produces valid RFC 5545 VCALENDAR with lab alarm', () => {
+  const ics = exportCoursesToICS(
+    DEFAULT_APP_STATE.courses.slice(0, 4),
+    DEFAULT_APP_STATE.semesterStartDate
+  );
+  assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
+  assert.ok(ics.includes('BEGIN:VEVENT\r\n'));
+  assert.ok(ics.includes('RRULE:FREQ=WEEKLY;INTERVAL=1;'));
+  assert.ok(ics.includes('白大褂'));
+  assert.ok(ics.endsWith('END:VCALENDAR'));
+});
+
+test('calculateCurrentWeek clamps week between 1 and 20', () => {
+  assert.equal(calculateCurrentWeek('2026-09-07', new Date(2026, 8, 1)), 1);
+  assert.equal(calculateCurrentWeek('2026-09-07', new Date(2026, 8, 7)), 1);
+  assert.equal(calculateCurrentWeek('2026-09-07', new Date(2026, 8, 14)), 2);
+  assert.equal(calculateCurrentWeek('2026-09-07', new Date(2027, 5, 1)), 20);
+});
+
+test('daysUntilExam computes future, today, and past day offsets', () => {
+  const base = new Date(2026, 11, 18); // 2026-12-18
+  assert.equal(daysUntilExam('2026-12-18', base), 0);
+  assert.equal(daysUntilExam('2026-12-25', base), 7);
+  assert.equal(daysUntilExam('2026-12-15', base), -3);
+});
+
+test('parseCurlCommand extracts URL and Authorization/token headers', () => {
+  const reqableCurl = [
+    "curl 'https://api.hyxs.example.com/wash/machines?building=6' \\",
+    "  -H 'Accept: application/json' \\",
+    "  -H 'Authorization: Bearer hyxs_token_12345'",
+  ].join('\n');
+
+  assert.deepEqual(parseCurlCommand(reqableCurl), {
+    url: 'https://api.hyxs.example.com/wash/machines?building=6',
+    token: 'Bearer hyxs_token_12345',
+  });
+
+  const tokenCurl = 'curl "https://elec.usc.edu.cn/query" -H "token: abc999"';
+  assert.deepEqual(parseCurlCommand(tokenCurl), {
+    url: 'https://elec.usc.edu.cn/query',
+    token: 'abc999',
+  });
+
+  assert.equal(parseCurlCommand('not a curl command'), null);
+});
+
+test('exportBackupJson and importBackupJson roundtrip and validate structure', () => {
+  const raw = exportBackupJson(DEFAULT_APP_STATE);
+  const restored = importBackupJson(raw);
+  assert.equal(restored.endpoints.dormRoom, DEFAULT_APP_STATE.endpoints.dormRoom);
+  assert.equal(restored.exams.length, DEFAULT_APP_STATE.exams.length);
+  assert.equal(restored.campusRun.targetKm, DEFAULT_APP_STATE.campusRun.targetKm);
+
+  const partial = importBackupJson(JSON.stringify({ courses: [] }));
+  assert.deepEqual(partial.courses, []);
+  assert.equal(partial.campusRun.completedKm, DEFAULT_APP_STATE.campusRun.completedKm);
+
+  assert.throws(() => importBackupJson('{"foo":1}'), /备份文件格式无效/);
+});
+
+test('Life798 default gateway and Qiangzhi credential encoding are preconfigured', () => {
+  assert.equal(DEFAULT_APP_STATE.endpoints.life798.gateway, 'https://i.ilife798.com/api/v1');
+  const captcha = getLife798CaptchaUrl(DEFAULT_APP_STATE.endpoints.life798.gateway, 0.5);
+  assert.ok(captcha.startsWith('https://i.ilife798.com/api/v1/captcha/?s=0.5&r='));
+  assert.equal(encodeQiangzhiCredentials('20260101001', '123456'), 'MjAyNjAxMDEwMDE=%%%MTIzNDU2');
+});
+
+test('Huanyan Xinsheng gateway, Qiushi-6 room fids, and washList parser are configured', () => {
+  assert.equal(DEFAULT_APP_STATE.endpoints.laundryUrl, 'https://app.fzairlines.com');
+  assert.equal(QIUSHI6_LAUNDRY_ROOMS.length, 9);
+  assert.equal(QIUSHI6_LAUNDRY_ROOMS[0].fid, 'WASHROOMY3EFC8FQQDQAPVLS57ALLFWK');
+
+  const machines = parseHyxsWashList([
+    { deviceId: 'd1', deviceNo: '6-01', name: '1号波轮洗衣机', status: 0, statusName: '空闲', tipMessage: '' },
+    { deviceId: 'd2', deviceNo: '6-02', name: '2号滚筒洗衣机', status: 1, statusName: '使用中', tipMessage: '预计剩余 23 分钟' },
+  ]);
+  assert.equal(machines.length, 2);
+  assert.equal(machines[0].free, true);
+  assert.equal(machines[1].free, false);
+  assert.equal(machines[1].remainMin, 23);
+});
+
+test('Qiangzhi captcha URL, schedule #kbtable parser, and grades #dataList parser work', () => {
+  const captchaUrl = getJwzxCaptchaUrl('http://jwzx.usc.edu.cn:8924', 0.42);
+  assert.equal(captchaUrl, 'http://jwzx.usc.edu.cn:8924/jsxsd/verifycode.servlet?t=0.42');
+
+  const sampleKb = `
+    <table id="kbtable">
+      <tr><th>节次</th><th>一</th><th>二</th><th>三</th><th>四</th><th>五</th><th>六</th><th>日</th></tr>
+      <tr>
+        <th>第一大节</th>
+        <td><div class="kbcontent">无机化学<br/><font title="老师">王明远</font><br/><font title="周次(节次)">1-16(周)[01-02节]</font><br/><font title="教室">红湘1教203</font></div></td>
+        <td><div class="kbcontent">大学英语B1<br/><font title="老师">刘婷</font><br/><font title="周次(节次)">1-15(单周)</font><br/><font title="教室">外语楼206</font>---------------------<br/>药学导论<br/><font title="老师">张敏</font><br/><font title="周次(节次)">2-16(双周)</font><br/><font title="教室">药学楼101</font></div></td>
+        <td>&nbsp;</td><td></td><td></td><td></td><td></td>
+      </tr>
+    </table>
+  `;
+  const courses = parseQiangzhiScheduleHtml(sampleKb);
+  assert.equal(courses.length, 3);
+  assert.equal(courses[0].name, '无机化学');
+  assert.equal(courses[0].weekday, 1);
+  assert.equal(courses[0].startSection, 1);
+  assert.equal(courses[0].location, '红湘1教203');
+  assert.equal(courses[1].weekType, 'odd');
+  assert.equal(courses[2].name, '药学导论');
+  assert.equal(courses[2].weekType, 'even');
+
+  const sampleGrades = `
+    <table id="dataList">
+      <tr><th>序号</th><th>开课学期</th><th>课程编号</th><th>课程名称</th><th>成绩</th><th>学分</th></tr>
+      <tr><td>1</td><td>2026-2027-1</td><td>PH101</td><td>无机化学</td><td><a href="#">91</a></td><td>4.5</td></tr>
+      <tr><td>2</td><td>2026-2027-1</td><td>PE101</td><td>军事技能</td><td>优秀</td><td>2</td></tr>
+    </table>
+  `;
+  const grades = parseQiangzhiGradesHtml(sampleGrades);
+  assert.equal(grades.length, 2);
+  assert.equal(grades[0].name, '无机化学');
+  assert.equal(grades[0].score, 91);
+  assert.equal(grades[0].credit, 4.5);
+  assert.equal(grades[1].score, 95);
+});
+
+test('Qiangzhi empty classroom parser and library seat list parser handle real shapes', () => {
+  assert.ok(HONGXIANG_BUILDINGS.includes('红湘第1教学楼'));
+  const roomHtml = `
+    <table id="dataList">
+      <tr><th>序号</th><th>教室名称</th><th>教学楼</th><th>座位数</th><th>占用情况</th></tr>
+      <tr><td>1</td><td>红湘1教-205</td><td>红湘第1教学楼</td><td>120</td><td>空</td></tr>
+      <tr><td>2</td><td>红湘1教-206</td><td>红湘第1教学楼</td><td>120</td><td>已占(高等数学)</td></tr>
+      <tr><td>3</td><td>外语楼-301</td><td>外语楼</td><td>60</td><td></td></tr>
+    </table>
+  `;
+  const rooms = parseQiangzhiEmptyRoomsHtml(roomHtml);
+  assert.equal(rooms.length, 2);
+  assert.equal(rooms[0].roomName, '红湘1教-205');
+  assert.equal(rooms[0].seats, 120);
+  assert.equal(rooms[1].roomName, '外语楼-301');
+
+  const libPayload = {
+    data: {
+      list: [
+        { id: 'a1', areaName: '红湘馆三楼自习区', freeSeats: 42, totalSeats: 180 },
+        { id: 'a2', roomName: '红湘馆四楼考研区', available: 0, capacity: 120 },
+      ],
+    },
+  };
+  const areas = parseLibrarySeatList(libPayload);
+  assert.equal(areas.length, 2);
+  assert.equal(areas[0].areaName, '红湘馆三楼自习区');
+  assert.equal(areas[0].freeSeats, 42);
+  assert.equal(areas[1].totalSeats, 120);
+});
+
+test('parseCurlCommand extracts X2-AccessToken and Cookie headers and backup merges timer defaults', () => {
+  const x2Curl = "curl 'https://app.fzairlines.com/washroom/query-detail' -H 'X2-AccessToken: tk_xyz'";
+  assert.deepEqual(parseCurlCommand(x2Curl), {
+    url: 'https://app.fzairlines.com/washroom/query-detail',
+    token: 'tk_xyz',
+  });
+
+  const cookieCurl = "curl 'http://elec.usc.edu.cn/api' -b 'JSESSIONID=998877'";
+  assert.deepEqual(parseCurlCommand(cookieCurl), {
+    url: 'http://elec.usc.edu.cn/api',
+    token: 'JSESSIONID=998877',
+  });
+
+  const cookieHeaderCurl = "curl 'http://lib.usc.edu.cn/seat' -H 'Cookie: sid=abc'";
+  assert.deepEqual(parseCurlCommand(cookieHeaderCurl), {
+    url: 'http://lib.usc.edu.cn/seat',
+    token: 'sid=abc',
+  });
+
+  const restored = importBackupJson(JSON.stringify({ courses: [] }));
+  assert.equal(restored.activeLaundry, null);
+  assert.equal(restored.activeWater, null);
+});
+
+test('compareSemver orders OTA version numbers accurately', () => {
+  assert.equal(compareSemver('1.0.12', '1.0.2'), 1);
+  assert.equal(compareSemver('1.0.2', '1.0.2'), 0);
+  assert.equal(compareSemver('1.0.0', '1.1.0'), -1);
+  assert.equal(compareSemver('v2.0.0', '1.9.99'), 1);
+});
