@@ -25,7 +25,12 @@ import {
   queryEmptyClassrooms,
   queryLibrarySeats,
 } from '../lib/services';
-import { exportBackupJson, importBackupJson } from '../lib/storage';
+import {
+  exportBackupJson,
+  exportEncryptedBackupJson,
+  importEncryptedBackupJson,
+} from '../lib/storage';
+import { maskSecret } from '../lib/vault';
 import { parseCurlCommand } from '../lib/pharmacy';
 import { scheduleLocalReminder } from '../lib/notify';
 import { checkAndApplyOtaUpdate, getCurrentOtaVersion } from '../lib/ota';
@@ -35,6 +40,10 @@ interface CampusTabProps {
   onUpdateState: (updater: (prev: AppState) => AppState) => void;
   onToast: (msg: string) => void;
   focusConfig?: boolean;
+  vaultEnabled: boolean;
+  onEnableVault: (passphrase: string) => Promise<void>;
+  onDisableVault: () => Promise<void>;
+  onLockNow: () => void;
 }
 
 function getNextDeparture(times: string[]): string {
@@ -52,7 +61,16 @@ function getNextDeparture(times: string[]): string {
   return `今日末班已发，明日首班 ${times[0]}`;
 }
 
-export function CampusTab({ state, onUpdateState, onToast, focusConfig }: CampusTabProps) {
+export function CampusTab({
+  state,
+  onUpdateState,
+  onToast,
+  focusConfig,
+  vaultEnabled,
+  onEnableVault,
+  onDisableVault,
+  onLockNow,
+}: CampusTabProps) {
   const [wifiUser, setWifiUser] = useState('');
   const [wifiPass, setWifiPass] = useState('');
   const [backupText, setBackupText] = useState('');
@@ -69,28 +87,67 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
   const [librarySeats, setLibrarySeats] = useState<LibraryAreaSeat[]>([]);
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [otaBusy, setOtaBusy] = useState(false);
+  const [vaultPassInput, setVaultPassInput] = useState('');
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [backupPass, setBackupPass] = useState('');
 
   async function handleWifiLogin() {
     const res = await loginCampusWifi(state.endpoints, wifiUser, wifiPass);
+    if (res.ok) {
+      setWifiPass('');
+    }
     onToast(res.message);
   }
 
-  function handleExportJson() {
-    const json = exportBackupJson(state);
-    setBackupText(json);
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(json).catch(() => {});
+  async function handleExportJson() {
+    const pass = backupPass.trim();
+    try {
+      const json = pass
+        ? await exportEncryptedBackupJson(state, pass)
+        : exportBackupJson(state);
+      setBackupText(json);
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(json).catch(() => {});
+      }
+      onToast(
+        pass
+          ? '已生成 AES-256 加密备份并复制到下方文本框（含全部凭据）'
+          : '已生成脱敏备份 JSON（已自动剔除账号 Token 与手机号）'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '导出备份失败');
     }
-    onToast('已生成备份 JSON 并复制到下方文本框（可保存防止掉签丢失）');
   }
 
-  function handleImportJson() {
+  async function handleImportJson() {
     try {
-      const next = importBackupJson(backupText);
+      const next = await importEncryptedBackupJson(backupText, backupPass.trim() || undefined);
       onUpdateState(() => next);
+      setBackupPass('');
       onToast('已成功恢复备份数据');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '导入失败');
+    }
+  }
+
+  async function handleToggleVaultEnable() {
+    setVaultBusy(true);
+    try {
+      await onEnableVault(vaultPassInput);
+      setVaultPassInput('');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '开启加密保险箱失败');
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function handleToggleVaultDisable() {
+    setVaultBusy(true);
+    try {
+      await onDisableVault();
+    } finally {
+      setVaultBusy(false);
     }
   }
 
@@ -562,20 +619,33 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
               }
             />
             <div className="grid-2">
-              <input
-                className="input"
-                placeholder="Authorization Token（首页登录自动填）"
-                value={state.endpoints.life798.token}
-                onChange={(e) =>
-                  onUpdateState((prev) => ({
-                    ...prev,
-                    endpoints: {
-                      ...prev.endpoints,
-                      life798: { ...prev.endpoints.life798, token: e.target.value },
-                    },
-                  }))
-                }
-              />
+              <div>
+                <input
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={
+                    state.endpoints.life798.token
+                      ? `已绑定：${maskSecret(state.endpoints.life798.token)}`
+                      : 'Authorization Token（首页登录自动填）'
+                  }
+                  value={state.endpoints.life798.token}
+                  onChange={(e) =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      endpoints: {
+                        ...prev.endpoints,
+                        life798: { ...prev.endpoints.life798, token: e.target.value },
+                      },
+                    }))
+                  }
+                />
+                {state.endpoints.life798.token && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    已加密保存：{maskSecret(state.endpoints.life798.token)}
+                  </span>
+                )}
+              </div>
               <input
                 className="input"
                 placeholder="绑定设备号（deviceId）"
@@ -615,17 +685,30 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
               }
             />
             <div className="grid-2">
-              <input
-                className="input"
-                placeholder="X2-AccessToken（首页登录自动填）"
-                value={state.endpoints.laundryToken}
-                onChange={(e) =>
-                  onUpdateState((prev) => ({
-                    ...prev,
-                    endpoints: { ...prev.endpoints, laundryToken: e.target.value },
-                  }))
-                }
-              />
+              <div>
+                <input
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={
+                    state.endpoints.laundryToken
+                      ? `已绑定：${maskSecret(state.endpoints.laundryToken)}`
+                      : 'X2-AccessToken（首页登录自动填）'
+                  }
+                  value={state.endpoints.laundryToken}
+                  onChange={(e) =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      endpoints: { ...prev.endpoints, laundryToken: e.target.value },
+                    }))
+                  }
+                />
+                {state.endpoints.laundryToken && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    已保存：{maskSecret(state.endpoints.laundryToken)}
+                  </span>
+                )}
+              </div>
               <input
                 className="input"
                 placeholder="求是园6栋洗衣房 fid"
@@ -650,17 +733,30 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
                   }))
                 }
               />
-              <input
-                className="input"
-                placeholder="图书馆 Token（可选）"
-                value={state.endpoints.librarySeatToken}
-                onChange={(e) =>
-                  onUpdateState((prev) => ({
-                    ...prev,
-                    endpoints: { ...prev.endpoints, librarySeatToken: e.target.value },
-                  }))
-                }
-              />
+              <div>
+                <input
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={
+                    state.endpoints.librarySeatToken
+                      ? `已绑定：${maskSecret(state.endpoints.librarySeatToken)}`
+                      : '图书馆 Token（可选）'
+                  }
+                  value={state.endpoints.librarySeatToken}
+                  onChange={(e) =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      endpoints: { ...prev.endpoints, librarySeatToken: e.target.value },
+                    }))
+                  }
+                />
+                {state.endpoints.librarySeatToken && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    已保存：{maskSecret(state.endpoints.librarySeatToken)}
+                  </span>
+                )}
+              </div>
             </div>
             <input
               className="input"
@@ -676,11 +772,20 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
           </div>
         )}
 
+        <input
+          className="input"
+          type="password"
+          autoComplete="off"
+          style={{ marginBottom: 8 }}
+          placeholder="可选备份口令（留空导脱敏 JSON；填口令可导 AES-256 全量备份或解密导入）"
+          value={backupPass}
+          onChange={(e) => setBackupPass(e.target.value)}
+        />
         <div className="row" style={{ marginBottom: 8 }}>
-          <button type="button" className="btn btn-soft btn-sm" style={{ flex: 1 }} onClick={handleExportJson}>
-            <Download size={13} /> 导出 JSON 备份
+          <button type="button" className="btn btn-soft btn-sm" style={{ flex: 1 }} onClick={() => void handleExportJson()}>
+            <Download size={13} /> {backupPass.trim() ? '加密导出' : '脱敏导出 JSON'}
           </button>
-          <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={handleImportJson}>
+          <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => void handleImportJson()}>
             <Upload size={13} /> 导入恢复
           </button>
           <button
@@ -702,6 +807,54 @@ export function CampusTab({ state, onUpdateState, onToast, focusConfig }: Campus
           value={backupText}
           onChange={(e) => setBackupText(e.target.value)}
         />
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <h3 className="card-title">隐私加密保险箱</h3>
+          <span className={`badge ${vaultEnabled ? '' : 'badge-amber'}`}>
+            {vaultEnabled ? 'AES-256-GCM 保护中' : '未开启锁屏保护'}
+          </span>
+        </div>
+        <p className="muted" style={{ margin: '0 0 10px', fontSize: 12 }}>
+          开启后本地与原生防重签备份全部以 PBKDF2-SHA256 + AES-256-GCM 密文保存，切后台超 60 秒自动锁定并清空内存凭据。
+        </p>
+        {vaultEnabled ? (
+          <div className="row">
+            <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={onLockNow}>
+              立即锁屏
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              style={{ flex: 1 }}
+              disabled={vaultBusy}
+              onClick={() => void handleToggleVaultDisable()}
+            >
+              关闭加密锁
+            </button>
+          </div>
+        ) : (
+          <div className="row">
+            <input
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              style={{ flex: 1 }}
+              placeholder="设置至少 4 位解锁口令..."
+              value={vaultPassInput}
+              onChange={(e) => setVaultPassInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={vaultBusy}
+              onClick={() => void handleToggleVaultEnable()}
+            >
+              {vaultBusy ? '加密中...' : '开启加密'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

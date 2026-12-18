@@ -94,6 +94,8 @@ export function ScheduleTab({ state, onUpdateState, onToast }: ScheduleTabProps)
         courses: courses.length > 0 ? courses : prev.courses,
         grades: grades.length > 0 ? grades : prev.grades,
       }));
+      setStuPass('');
+      setJwCaptcha('');
       setShowSync(false);
     } else {
       refreshJwCaptcha();

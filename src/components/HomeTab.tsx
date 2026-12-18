@@ -187,6 +187,8 @@ export function HomeTab({
       },
     };
     onUpdateState((prev) => ({ ...prev, endpoints: nextConfig }));
+    setLifeCaptcha('');
+    setLifeSms('');
     const [devRes, walletRes] = await Promise.all([
       fetchLife798Devices(nextConfig),
       fetchLife798Wallet(nextConfig),
@@ -267,6 +269,7 @@ export function HomeTab({
     }
     const nextConfig = { ...state.endpoints, laundryToken: res.data.token };
     onUpdateState((prev) => ({ ...prev, endpoints: nextConfig }));
+    setHyxsCode('');
     const listRes = await queryLaundryStatus(nextConfig);
     setHyxsBusy(false);
     if (listRes.ok && listRes.data) {

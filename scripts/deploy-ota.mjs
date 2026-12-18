@@ -47,6 +47,9 @@ try {
   // Ignore when git is unavailable.
 }
 
+const { createHash } = await import('node:crypto');
+const bundlePath = manifestPath.replace(/[^/\\]+$/, 'bundle.zip');
+const sha256 = createHash('sha256').update(fs.readFileSync(bundlePath)).digest('hex');
 const patch = Math.max(1, Math.floor(Date.now() / 1000) - 1767225600);
 const version = `1.0.${patch}`;
 fs.writeFileSync(
@@ -55,6 +58,7 @@ fs.writeFileSync(
     {
       version,
       url: 'https://lmq-star.github.io/usc-campus-app/bundle.zip',
+      sha256,
       builtAt: new Date().toISOString(),
       commit,
     },

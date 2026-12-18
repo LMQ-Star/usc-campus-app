@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Compass, GraduationCap, Home } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { CalendarDays, Compass, GraduationCap, Home, Lock } from 'lucide-react';
 import type { AppState } from './types';
+import { DEFAULT_APP_STATE } from './lib/defaults';
 import {
   hasLocalAppState,
   hydrateAppStateFromNative,
+  isStorageLocked,
   loadAppState,
   saveAppState,
+  saveEncryptedAppState,
+  unlockAppState,
 } from './lib/storage';
 import { checkAndApplyOtaUpdate, notifyNativeAppReady } from './lib/ota';
 import { HomeTab } from './components/HomeTab';
@@ -16,10 +20,15 @@ import { CampusTab } from './components/CampusTab';
 type TabKey = 'home' | 'schedule' | 'study' | 'campus';
 
 export function App() {
+  const [locked, setLocked] = useState<boolean>(() => isStorageLocked());
+  const [vaultPassphrase, setVaultPassphrase] = useState<string | null>(null);
+  const [unlockInput, setUnlockInput] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const [state, setState] = useState<AppState>(() => loadAppState());
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [focusConfig, setFocusConfig] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -37,9 +46,12 @@ export function App() {
   useEffect(() => {
     if (hasLocalAppState()) return;
     let active = true;
-    void hydrateAppStateFromNative().then((restored) => {
-      if (active && restored) {
-        setState(restored);
+    void hydrateAppStateFromNative().then((res) => {
+      if (!active) return;
+      if (res.locked) {
+        setLocked(true);
+      } else if (res.state) {
+        setState(res.state);
       }
     });
     return () => {
@@ -48,18 +60,134 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (
+        hiddenAt !== null &&
+        Date.now() - hiddenAt > 60_000 &&
+        (vaultPassphrase !== null || isStorageLocked())
+      ) {
+        setVaultPassphrase(null);
+        setUnlockInput('');
+        setState(DEFAULT_APP_STATE);
+        setLocked(true);
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [vaultPassphrase]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const handleUpdateState = useCallback((updater: (prev: AppState) => AppState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      void saveAppState(next);
-      return next;
-    });
-  }, []);
+  const handleUpdateState = useCallback(
+    (updater: (prev: AppState) => AppState) => {
+      setState((prev) => {
+        const next = updater(prev);
+        if (vaultPassphrase) {
+          void saveEncryptedAppState(next, vaultPassphrase);
+        } else if (!isStorageLocked()) {
+          void saveAppState(next);
+        }
+        return next;
+      });
+    },
+    [vaultPassphrase]
+  );
+
+  const handleEnableVault = useCallback(
+    async (passphrase: string) => {
+      const clean = passphrase.trim();
+      if (clean.length < 4) {
+        showToast('隐私口令至少需要 4 位字符');
+        return;
+      }
+      await saveEncryptedAppState(state, clean);
+      setVaultPassphrase(clean);
+      showToast('已开启 AES-256 隐私保险箱加密（切后台超 60 秒自动锁定）');
+    },
+    [state, showToast]
+  );
+
+  const handleDisableVault = useCallback(async () => {
+    await saveAppState(state);
+    setVaultPassphrase(null);
+    showToast('已关闭本地加密锁，恢复普通本地存储');
+  }, [state, showToast]);
+
+  const handleLockNow = useCallback(() => {
+    if (!vaultPassphrase) return;
+    setVaultPassphrase(null);
+    setUnlockInput('');
+    setState(DEFAULT_APP_STATE);
+    setLocked(true);
+  }, [vaultPassphrase]);
+
+  async function handleUnlock(e: FormEvent) {
+    e.preventDefault();
+    const clean = unlockInput.trim();
+    if (!clean) {
+      showToast('请输入解锁口令');
+      return;
+    }
+    setUnlockBusy(true);
+    try {
+      const decrypted = await unlockAppState(clean);
+      setState(decrypted);
+      setVaultPassphrase(clean);
+      setUnlockInput('');
+      setLocked(false);
+      showToast('隐私保险箱已解锁');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '口令错误，无法解密');
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
+
+  if (locked) {
+    return (
+      <div className="app-shell">
+        {toast && <div className="toast">{toast}</div>}
+        <div className="page" style={{ paddingTop: 56 }}>
+          <div className="card" style={{ padding: 20 }}>
+            <div className="row" style={{ marginBottom: 10 }}>
+              <span className="badge">
+                <Lock size={13} /> AES-256-GCM 本地保险箱
+              </span>
+            </div>
+            <h2 style={{ margin: '4px 0 6px', fontSize: 20 }}>隐私保险箱已锁定</h2>
+            <p className="muted" style={{ margin: '0 0 14px', fontSize: 13 }}>
+              课表、成绩与平台 Token 已通过 PBKDF2-SHA256 + AES-256-GCM 密文落盘，请输入口令解锁（口令仅驻留内存，不落盘）。
+            </p>
+            <form onSubmit={(e) => void handleUnlock(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                className="input"
+                type="password"
+                autoFocus
+                placeholder="输入隐私口令..."
+                value={unlockInput}
+                onChange={(e) => setUnlockInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary" disabled={unlockBusy}>
+                {unlockBusy ? '正在解密...' : '立即解锁'}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -88,6 +216,10 @@ export function App() {
           onUpdateState={handleUpdateState}
           onToast={showToast}
           focusConfig={focusConfig}
+          vaultEnabled={Boolean(vaultPassphrase)}
+          onEnableVault={handleEnableVault}
+          onDisableVault={handleDisableVault}
+          onLockNow={handleLockNow}
         />
       )}
 

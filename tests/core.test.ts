@@ -10,7 +10,24 @@ import {
   isLabCourse,
   parseCurlCommand,
 } from '../src/lib/pharmacy';
-import { exportBackupJson, importBackupJson } from '../src/lib/storage';
+import {
+  exportBackupJson,
+  exportEncryptedBackupJson,
+  importBackupJson,
+  importEncryptedBackupJson,
+  isStorageLocked,
+  loadAppState,
+  saveAppState,
+  saveEncryptedAppState,
+  unlockAppState,
+} from '../src/lib/storage';
+import {
+  decryptVaultPayload,
+  encryptVaultPayload,
+  isEncryptedVault,
+  maskSecret,
+  sanitizeStateForPlainBackup,
+} from '../src/lib/vault';
 import {
   encodeQiangzhiCredentials,
   getJwzxCaptchaUrl,
@@ -265,4 +282,125 @@ test('compareSemver orders OTA version numbers accurately', () => {
   assert.equal(compareSemver('1.0.2', '1.0.2'), 0);
   assert.equal(compareSemver('1.0.0', '1.1.0'), -1);
   assert.equal(compareSemver('v2.0.0', '1.9.99'), 1);
+});
+
+test('vault encrypts and decrypts payloads cleanly and blocks tampering', async () => {
+  const secretJson = JSON.stringify({ token: 'token_abc_999', uid: 'u100' });
+  const env = await encryptVaultPayload(secretJson, 'Pharmacy#2026');
+  assert.equal(isEncryptedVault(env), true);
+  assert.equal(env.v, 1);
+  assert.equal(env.alg, 'PBKDF2-SHA256+AES-256-GCM');
+  assert.equal(env.iter, 210_000);
+  assert.ok(!JSON.stringify(env).includes('token_abc_999'));
+
+  const decrypted = await decryptVaultPayload(env, 'Pharmacy#2026');
+  assert.equal(decrypted, secretJson);
+
+  await assert.rejects(() => decryptVaultPayload(env, 'WrongPass'), /口令错误/);
+
+  const tampered = { ...env, ct: `${env.ct[0] === 'A' ? 'B' : 'A'}${env.ct.slice(1)}` };
+  await assert.rejects(() => decryptVaultPayload(tampered, 'Pharmacy#2026'), /口令错误/);
+
+  const downgraded = { ...env, iter: 1 };
+  assert.equal(isEncryptedVault(downgraded), false);
+  await assert.rejects(() => decryptVaultPayload(downgraded as never, 'Pharmacy#2026'), /格式无效/);
+});
+
+test('sanitizeStateForPlainBackup, maskSecret, and encrypted backup protect PII', async () => {
+  const populated = {
+    ...DEFAULT_APP_STATE,
+    endpoints: {
+      ...DEFAULT_APP_STATE.endpoints,
+      laundryToken: 'hyxs_tok_123456',
+      librarySeatToken: 'lib_tok_987654',
+      life798: {
+        ...DEFAULT_APP_STATE.endpoints.life798,
+        token: 'life_jwt_secret',
+        uid: '8848',
+        phone: '13812345678',
+      },
+    },
+  };
+
+  const sanitized = sanitizeStateForPlainBackup(populated);
+  assert.equal(sanitized.endpoints.laundryToken, '');
+  assert.equal(sanitized.endpoints.librarySeatToken, '');
+  assert.equal(sanitized.endpoints.life798.token, '');
+  assert.equal(sanitized.endpoints.life798.uid, '');
+  assert.equal(sanitized.endpoints.life798.phone, '');
+  assert.equal(sanitized.endpoints.dormRoom, DEFAULT_APP_STATE.endpoints.dormRoom);
+
+  const plainJson = exportBackupJson(populated);
+  assert.ok(!plainJson.includes('hyxs_tok_123456'));
+  assert.ok(!plainJson.includes('life_jwt_secret'));
+  assert.ok(!plainJson.includes('13812345678'));
+
+  const encryptedBackup = await exportEncryptedBackupJson(populated, 'Backup#Pass99');
+  assert.equal(isEncryptedVault(encryptedBackup), true);
+  assert.ok(!encryptedBackup.includes('life_jwt_secret'));
+
+  await assert.rejects(() => importEncryptedBackupJson(encryptedBackup), /输入口令/);
+  await assert.rejects(() => importEncryptedBackupJson(encryptedBackup, 'Wrong'), /口令错误/);
+
+  const restoredFull = await importEncryptedBackupJson(encryptedBackup, 'Backup#Pass99');
+  assert.equal(restoredFull.endpoints.life798.token, 'life_jwt_secret');
+  assert.equal(restoredFull.endpoints.life798.phone, '13812345678');
+  assert.equal(restoredFull.endpoints.laundryToken, 'hyxs_tok_123456');
+
+  assert.equal(maskSecret('13812345678'), '138****678');
+  assert.equal(maskSecret('1234'), '****');
+  assert.equal(maskSecret(''), '');
+});
+
+test('encrypted local storage lock and unlock guard raw reads', async () => {
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const map = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    },
+  });
+
+  try {
+    const populated = {
+      ...DEFAULT_APP_STATE,
+      endpoints: {
+        ...DEFAULT_APP_STATE.endpoints,
+        laundryToken: 'secret_hyxs',
+        life798: {
+          ...DEFAULT_APP_STATE.endpoints.life798,
+          token: 'secret_life798',
+          phone: '13900001111',
+        },
+      },
+    };
+
+    await saveEncryptedAppState(populated, 'LockPass!88');
+    assert.equal(isStorageLocked(), true);
+
+    const safeDefault = loadAppState();
+    assert.equal(safeDefault.endpoints.laundryToken, '');
+    assert.equal(safeDefault.endpoints.life798.phone, '');
+
+    await assert.rejects(() => unlockAppState('BadPass'), /口令错误/);
+    const unlocked = await unlockAppState('LockPass!88');
+    assert.equal(unlocked.endpoints.laundryToken, 'secret_hyxs');
+    assert.equal(unlocked.endpoints.life798.token, 'secret_life798');
+
+    await saveAppState(unlocked);
+    assert.equal(isStorageLocked(), false);
+  } finally {
+    if (prevStorage) {
+      Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    } else {
+      delete (globalThis as Record<string, unknown>).localStorage;
+    }
+  }
 });
