@@ -152,6 +152,11 @@ export function HomeTab({
     window.location.href = 'weixin://';
   }
 
+  function openWeChatScan() {
+    onToast('正在打开微信扫一扫');
+    window.location.href = 'weixin://scanqrcode';
+  }
+
   async function handleToggleWater() {
     const nextAction = waterRunning ? 'stop' : 'start';
     const res = await toggleLife798Water(state.endpoints, nextAction);
@@ -742,27 +747,6 @@ export function HomeTab({
           </div>
         )}
 
-        {!state.endpoints.laundryToken && laundryMachines.length === 0 && (
-          <div className="row" style={{ marginBottom: 10 }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              style={{ flex: 1 }}
-              onClick={() => setShowHyxsModal(true)}
-            >
-              登录桓延新盛
-            </button>
-            <button
-              type="button"
-              className="btn btn-soft btn-sm"
-              style={{ flex: 1 }}
-              onClick={() => openWeChatMiniProgram('桓延新盛智慧服务')}
-            >
-              打开微信
-            </button>
-          </div>
-        )}
-
         {laundryRemainSec > 0 ? (
           <div
             className="row-between"
@@ -785,28 +769,38 @@ export function HomeTab({
             </div>
           </div>
         ) : (
-          <div className="chip-row">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               type="button"
-              className="btn btn-soft btn-sm"
-              onClick={() => handleStartLaundry('快洗', 25)}
+              className="btn btn-primary"
+              style={{ width: '100%' }}
+              onClick={openWeChatScan}
             >
-              快洗 25m
+              微信扫一扫洗衣
             </button>
-            <button
-              type="button"
-              className="btn btn-soft btn-sm"
-              onClick={() => handleStartLaundry('标准洗', 38)}
-            >
-              标准 38m
-            </button>
-            <button
-              type="button"
-              className="btn btn-soft btn-sm"
-              onClick={() => handleStartLaundry('大件/烘干', 50)}
-            >
-              大件 50m
-            </button>
+            <div className="chip-row">
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={() => handleStartLaundry('快洗', 25)}
+              >
+                快洗 25m
+              </button>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={() => handleStartLaundry('标准洗', 38)}
+              >
+                标准 38m
+              </button>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={() => handleStartLaundry('大件/烘干', 50)}
+              >
+                大件 50m
+              </button>
+            </div>
           </div>
         )}
       </div>
